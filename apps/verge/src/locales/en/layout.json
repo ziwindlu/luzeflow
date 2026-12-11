@@ -7,6 +7,11 @@
         "profiles": "Profiles",
         "connections": "Connections",
         "rules": "Rules",
+        "routes": "Routing table",
+        "tailscale": "Tailscale",
+        "chains": "Proxy chains",
+        "customRules": "Custom rules",
+        "gateway": "Personal gateway",
         "logs": "Logs",
         "unlock": "Test",
         "settings": "Settings"

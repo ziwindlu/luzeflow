@@ -1,12 +1,12 @@
 # Agent 约定
 
-当前开发范围包括桌面代理工作台的订阅导入、规则、日志、出口及 Tailscale 客户端接入。系统代理、TUN、检视解密、DHCP/pf/helper 和 MCP 运行时按各自里程碑推进。产品范围以 `docs/prd/` 为准（一需求一文件），实现约束以 `docs/spec/` 为准。共享原则见各目录 README。执行顺序见 `docs/plan.md`。
+桌面主线是 `apps/verge` 下的 Clash Verge Rev fork。系统路由表、Tailscale、多级代理、自定义规则和个人网关均在此实现。`apps/desktop` 是原工作台，保留用于回归和迁移。产品范围见 `docs/prd/`，实现约束见 `docs/spec/`，执行顺序见 `docs/plan.md`。
 
 ## 必须遵守
 
 - 本地入口只有根目录 `Makefile`。不要引入 `just`、`cargo-make` 或其他任务运行器。
 - `third_party/` 只读，且必须保持 gitignore。用 `make refs` / `make refs-update` 维护，不要把参考仓推进 git。
-- 禁止把 Clash Verge Rev 源码 copy-paste 进本仓库。GUI 只借鉴交互与信息架构，代码自己写。
+- 在 `apps/verge` 的上游 Git 基线上开发，保留提交来源、作者及 GPL 许可证。用 Git subtree 合入后续上游变更。
 - 内核只使用官方 Clash Meta 发行包 sidecar（`make sidecar`）。不要编译 in-tree fork，也不要把 `third_party/clash-meta` 接进构建。
 - 对外文案写「Clash Meta 内核」和「授权 HTTPS 检视」。用户可见名称、窗口标题、README、OpenAPI `info` 禁止出现 mihomo。
 - 控制面默认 `127.0.0.1:9780`。默认端口：mixed `7890`，内核 API `9090`，检视 `9782`。

@@ -27,6 +27,7 @@ pub struct RealEnv;
 
 impl RunStateEnv for RealEnv {
     async fn probe_service_version(&self) -> Result<ServiceVersionReply> {
+        crate::core::service::ensure_compatible_service()?;
         let response = clash_verge_service_ipc::get_version().await?;
         Ok(ServiceVersionReply {
             code: response.code,
@@ -36,6 +37,9 @@ impl RunStateEnv for RealEnv {
     }
 
     async fn trusted_install_evidence(&self) -> Result<bool> {
+        if crate::core::service::ensure_compatible_service().is_err() {
+            return Ok(false);
+        }
         tokio::task::spawn_blocking(crate::core::service::trusted_service_evidence)
             .await
             .context("service registration probe did not finish")?
@@ -66,6 +70,7 @@ impl RunStateEnv for RealEnv {
     }
 
     fn run_privileged(&self, action: PendingAction) -> Result<()> {
+        crate::core::service::ensure_compatible_service()?;
         crate::core::service::run_privileged_service_action(action)
     }
 }

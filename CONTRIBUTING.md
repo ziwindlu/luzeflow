@@ -1,6 +1,6 @@
 # 贡献指南
 
-感谢你对 Luzeflow 的兴趣。当前仓库覆盖工程底座和 macOS 桌面工作台。请先读 [README](README.md)、[PRD 索引](docs/prd/README.md)、[Spec 索引](docs/spec/README.md)、[执行计划](docs/plan.md)、[设计文档](docs/design.md) 和 [AGENTS.md](AGENTS.md)。
+感谢你对 Luzeflow 的兴趣。当前桌面开发位于 `apps/verge` 的 Clash Verge Rev fork，网关和 Tailscale 后端在 `crates/`。请先读 [README](README.md)、[PRD 索引](docs/prd/README.md)、[Spec 索引](docs/spec/README.md)、[执行计划](docs/plan.md)、[设计文档](docs/design.md) 和 [AGENTS.md](AGENTS.md)。
 
 ## 开发环境
 
@@ -32,8 +32,8 @@ make refs
 
 暂不接受：
 
-- 系统代理、TUN、检视解密、DHCP 网关、CLI/MCP 运行时的提前实现
-- 从 Clash Verge Rev 复制的源码
+- 系统代理、TUN、检视解密、CLI/MCP 运行时的提前实现
+- 缺少来源和许可证的上游代码片段
 - 内核 in-tree fork
 - 用户可见文案中的 mihomo 字样
 

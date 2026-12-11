@@ -1,15 +1,24 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
-  "identifier": "io.github.clash-verge-rev.clash-verge-rev",
-  "productName": "Clash Verge",
   "bundle": {
     "targets": ["app", "dmg"],
+    "externalBin": [
+      "sidecar/verge-mihomo",
+      "sidecar/luzeflowd",
+      "sidecar/luzeflow-helper"
+    ],
+    "resources": [
+      "resources/Country.mmdb",
+      "resources/geoip.dat",
+      "resources/geosite.dat",
+      "resources/set_dns.sh",
+      "resources/unset_dns.sh"
+    ],
     "macOS": {
       "frameworks": [],
       "minimumSystemVersion": "11.0",
       "exceptionDomain": "",
       "signingIdentity": null,
-      "entitlements": "packages/macos/entitlements.plist",
       "dmg": {
         "background": "images/background.png",
         "appPosition": {
@@ -28,8 +37,7 @@
           "x": 200,
           "y": 180
         }
-      },
-      "infoPlist": "packages/macos/info_merge.plist"
+      }
     }
   }
 }

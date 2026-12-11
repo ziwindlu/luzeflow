@@ -1,6 +1,10 @@
 # 设计文档
 
-状态：规格已锁定，本阶段不实现产品功能。产品合同见 [prd/README.md](prd/README.md)，工程合同见 [spec/README.md](spec/README.md)，执行顺序见 [plan.md](plan.md)。
+## Clash Verge Rev 桌面 fork
+
+`apps/verge` 中的 Tauri 进程管理订阅配置和一个官方 Clash Meta 内核。系统路由表直接读写 macOS 路由；Tailscale 页面调用用户已安装的客户端。个人网关单独启动 `luzeflowd --gateway-only`，通过会话令牌访问原网关服务，使用助手管理 DHCP、pf 和转发。退出时桌面关闭网关会话，daemon 请求助手回收资源。
+
+下面是原工作台 `apps/desktop` 的设计和后续里程碑。当前 fork 的功能入口与构建方式见[项目说明](../README.md)。
 
 ## 目标
 

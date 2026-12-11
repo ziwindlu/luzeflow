@@ -16,8 +16,10 @@ from pathlib import Path
 
 LABEL = "dev.luzeflow.gateway"
 SERVICE = f"system/{LABEL}"
-TAURI = Path(__file__).resolve().parents[2] / "apps/desktop/src-tauri"
-PREVIEW = TAURI / "target/release/bundle/macos/Luzeflow.app"
+APP_ID = "dev.luzeflow.desktop"
+FORK = Path(__file__).resolve().parents[2] / "apps/verge"
+SIDECARS = FORK / "src-tauri/sidecar"
+PREVIEW = FORK / "target/release/bundle/macos/Luzeflow.app"
 TEMPLATE = Path(__file__).with_name(f"{LABEL}.plist")
 DIRECTORY = Path("/Library/Application Support/Luzeflow Gateway")
 HELPER = DIRECTORY / "luzeflow-helper"
@@ -74,8 +76,8 @@ def verify_signature(path, identifier=None):
     subprocess.run([*args, path], check=True, env=ENV)
 
 
-def client_hash(candidate):
-    verify_signature(candidate)
+def client_hash(candidate, identifier):
+    verify_signature(candidate, identifier)
     details = subprocess.check_output(
         ["/usr/bin/codesign", "-d", "--verbose=4", candidate],
         stderr=subprocess.STDOUT, text=True, env=ENV,
@@ -91,25 +93,38 @@ def verified_preview(work, uid):
     if PREVIEW.resolve(strict=True) != PREVIEW:
         raise ValueError("unexpected symlink in preview path")
     stage_entry(PREVIEW, app, uid)
-    verify_signature(app, "dev.luzeflow.desktop")
+    verify_signature(app, APP_ID)
     contents = app / "Contents"
-    executable = plistlib.loads((contents / "Info.plist").read_bytes()).get("CFBundleExecutable")
+    info = plistlib.loads((contents / "Info.plist").read_bytes())
+    if info.get("CFBundleIdentifier") != APP_ID or info.get("CFBundleName") != "Luzeflow":
+        raise ValueError("unexpected preview bundle identity")
+    executable = info.get("CFBundleExecutable")
     if not isinstance(executable, str) or not executable or Path(executable).name != executable \
-            or executable in {"..", "luzeflow-helper", "luzeflowd", "clash-meta"}:
+            or executable.casefold() in {"..", "luzeflow-helper", "luzeflowd", "clash-meta",
+                                         "verge-mihomo", "verge-mihomo-alpha"}:
         raise ValueError("invalid GUI CFBundleExecutable")
     binaries = contents / "MacOS"
     helper = binaries / HELPER.name
     daemon = binaries / "luzeflowd"
+    kernel = binaries / "verge-mihomo"
+    gui = binaries / executable
+    if (binaries / "verge-mihomo-alpha").exists():
+        raise ValueError("unexpected Alpha kernel in the preview")
     arch = platform.machine()
     triple = {"arm64": "aarch64", "x86_64": "x86_64"}[arch] + "-apple-darwin"
-    for binary in (helper, daemon):
-        reference = TAURI / "binaries" / f"{binary.name}-{triple}"
+    for binary in (helper, daemon, kernel):
+        reference = SIDECARS / f"{binary.name}-{triple}"
         if reference.resolve(strict=True) != reference or not reference.is_file() \
-                or reference.stat().st_uid != uid or not filecmp.cmp(binary, reference, shallow=False):
+                or reference.stat().st_uid != uid or reference.stat().st_mode & 0o022 \
+                or not filecmp.cmp(binary, reference, shallow=False):
             raise ValueError(f"{binary.name} differs from the local build; run make preview-app")
-    subprocess.run(["/usr/bin/lipo", helper, "-verify_arch", arch], check=True, env=ENV)
+    for binary in (gui, daemon, helper, kernel):
+        if not binary.stat().st_mode & 0o111:
+            raise ValueError(f"missing execute permission: {binary.name}")
+        subprocess.run(["/usr/bin/lipo", binary, "-verify_arch", arch], check=True, env=ENV)
     verify_signature(helper, LABEL)
-    clients = f"{client_hash(daemon)}\n{client_hash(binaries / executable)}\n"
+    verify_signature(kernel)
+    clients = f"{client_hash(daemon, 'dev.luzeflow.daemon')}\n{client_hash(gui, APP_ID)}\n"
     return helper, clients.encode("ascii")
 
 

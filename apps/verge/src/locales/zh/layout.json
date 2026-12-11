@@ -7,6 +7,11 @@
         "profiles": "订 阅",
         "connections": "连 接",
         "rules": "规 则",
+        "routes": "系统路由表",
+        "tailscale": "Tailscale",
+        "chains": "多级代理",
+        "customRules": "自定义规则",
+        "gateway": "个人网关",
         "logs": "日 志",
         "unlock": "测 试",
         "settings": "设 置"

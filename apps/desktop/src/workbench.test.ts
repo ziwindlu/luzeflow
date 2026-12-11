@@ -10,8 +10,8 @@ import {
   readTailscale,
   readWorkbench,
   readYamlFile,
-  setTailscaleExit,
   type Snapshot,
+  setTailscaleExit,
   updateWorkbench,
   type WorkbenchOperation,
 } from "./workbench";
@@ -105,7 +105,9 @@ describe("network switch mutations", () => {
 
     const restore = { action: "setTun", enabled: false } as const;
     await expect(applyNetworkSwitch(resource, restore)).resolves.toBe(true);
-    expect(invoke).toHaveBeenLastCalledWith("workbench", { operation: restore });
+    expect(invoke).toHaveBeenLastCalledWith("workbench", {
+      operation: restore,
+    });
     expect(resource.getState()).toMatchObject({
       data: restored,
       notice: { kind: "success" },
@@ -133,7 +135,10 @@ describe("network switch mutations", () => {
       notice: { kind: "error", text: error },
     });
     await expect(applyNetworkSwitch(resource, enable)).resolves.toBe(true);
-    expect(resource.getState().data).toMatchObject({ systemProxy: on, tun: on });
+    expect(resource.getState().data).toMatchObject({
+      systemProxy: on,
+      tun: on,
+    });
   });
 });
 

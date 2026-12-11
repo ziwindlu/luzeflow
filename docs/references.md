@@ -2,7 +2,11 @@
 
 本地参考仓只读，不进 git。不要把 Clash Verge Rev 源码粘贴进本仓库。内核运行时用官方 Clash Meta 发行包，不编译这些参考树。
 
-## 克隆
+## 维护桌面 fork
+
+`apps/verge` 是带 Git 祖先关系的 subtree，保留上游 GPL-3.0 许可证、作者与历史。初始基线为 `82d76113f28ebccaa29b98379c49e2bfedebf45a`。新克隆可将 `clash-verge-rev/clash-verge-rev` 添加为 `upstream`。要升级时先选定并审阅上游提交，再在工作分支执行 `git fetch upstream dev` 和 `git subtree merge --prefix=apps/verge <已审阅的提交>`，验证 `make ci` 与 `make preview-app`。
+
+## 克隆只读参考
 
 ```bash
 make refs
@@ -48,5 +52,5 @@ Surge 无源码可克隆。只参考 Knowledge Base：
 ## 使用边界
 
 - 参考仓可以读、可以在设计讨论里引用路径，不能变成 Luzeflow 的 git submodule。
-- 从 Verge 学到的应是交互（订阅列表、节点延迟、TUN 开关位置），不是 Rust/TS 文件。
+- `third_party/clash-verge-rev` 可用于比对上游；产品修改在 `apps/verge` 中提交。
 - 对外沟通只说 Clash Meta。仓库内部为匹配上游资源名可以出现 `mihomo-darwin-arm64-<tag>.gz` 这类文件名。

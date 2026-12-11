@@ -185,7 +185,9 @@ function ChainProxyGroups(props: {
 }) {
   const { mode, chainConfigData } = props
   const { proxyView } = useProxiesData()
-  const [selectedGroup, setSelectedGroup] = useState<string | null>(null)
+  const [selectedGroup, setSelectedGroup] = useState(() =>
+    localStorage.getItem('proxy-chain-group'),
+  )
 
   const availableGroups = useMemo(() => {
     const groups = proxyView?.groups
@@ -202,7 +204,11 @@ function ChainProxyGroups(props: {
     return null
   }, [availableGroups, mode])
 
-  const activeSelectedGroup = selectedGroup ?? defaultRuleGroup
+  const activeSelectedGroup =
+    mode === 'rule' &&
+    availableGroups.some(({ name }) => name === selectedGroup)
+      ? selectedGroup
+      : defaultRuleGroup
   const {
     renderList,
     onHeadState,
@@ -331,7 +337,11 @@ function ChainProxyGroups(props: {
     }
   })
 
-  if (!hasRenderableItems(renderList)) return emptyList
+  if (
+    !hasRenderableItems(renderList) &&
+    (mode !== 'rule' || !availableGroups.length)
+  )
+    return emptyList
 
   return (
     <Suspense fallback={<BaseLoading />}>

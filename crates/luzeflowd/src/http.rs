@@ -97,7 +97,10 @@ async fn put_inspect(
 }
 
 async fn get_gateway(State(state): State<AppState>) -> Result<Json<GatewayView>, ApiError> {
-    state.gateway_settings().map(|settings| Json(GatewayView::unavailable(settings))).map_err(to_api_error)
+    state
+        .gateway_settings()
+        .map(|settings| Json(GatewayView::unavailable(settings)))
+        .map_err(to_api_error)
 }
 
 async fn put_gateway(
@@ -109,10 +112,15 @@ async fn put_gateway(
     if settings.enabled {
         return Err((
             StatusCode::SERVICE_UNAVAILABLE,
-            Json(ErrorBody { message: "请在桌面会话中启用网关。".into() }),
+            Json(ErrorBody {
+                message: "请在桌面会话中启用网关。".into(),
+            }),
         ));
     }
-    state.put_gateway(settings).map(|settings| Json(GatewayView::unavailable(settings))).map_err(to_api_error)
+    state
+        .put_gateway(settings)
+        .map(|settings| Json(GatewayView::unavailable(settings)))
+        .map_err(to_api_error)
 }
 
 fn overlay_object(value: Value) -> Result<Map<String, Value>, ApiError> {

@@ -12,7 +12,7 @@
 ## 许可与供应链
 
 - 整包 GPL-3.0-only
-- 参考仓只读，不 copy-paste Clash Verge Rev 源码
+- 桌面 fork 保留 Clash Verge Rev 的提交来源、作者与 GPL 许可证，`third_party/` 仅存只读参考
 - 不把 `third_party/` 参考源码打进安装包
 - sidecar 资源文件名可以是 `mihomo-darwin-*-<tag>.gz`；用户可见名称仍是 Clash Meta
 

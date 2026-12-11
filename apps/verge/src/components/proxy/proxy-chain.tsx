@@ -42,16 +42,18 @@ import {
 
 import { TooltipIcon } from '@/components/base'
 import { useRuntimeConfig } from '@/hooks/use-clash'
-import { useRecordSelection } from '@/hooks/use-record-selection'
 import { useAppRefreshers, useProxiesData } from '@/providers/app-data-context'
-import { updateProxyChainConfigInRuntime } from '@/services/cmds'
-import {
-  selectGlobalChainNodes,
-  selectRuleChainMembers,
-} from '@/types/proxy-view'
-import { debugLog } from '@/utils/debug'
+import { recordSelectedNode } from '@/services/cmds'
+import { showNotice } from '@/services/notice-service'
 
-import { rebindProxyChainItems, type ProxyChainItem } from './proxy-chain-model'
+import {
+  applyProxyChain,
+  clearProxyChain,
+  matchesRuntimeChain,
+  rebindProxyChainItems,
+  type ProxyChainItem,
+} from './proxy-chain-model'
+import { chainCandidates, type ChainRuntime } from './proxy-chain-plans'
 
 const chainPointerSensor = PointerSensor.configure({
   activationConstraints: () => undefined,
@@ -74,6 +76,11 @@ interface ProxyChainProps {
   onMarkUnsavedChanges?: () => void
   mode?: string
   selectedGroup?: string | null
+  busy: boolean
+  setBusy: (value: boolean) => void
+  runtime?: ChainRuntime | null
+  refreshStatus?: () => Promise<unknown>
+  beforeChange?: (action: 'apply' | 'clear') => Promise<void>
 }
 
 interface ProxyChainItemProps {
@@ -330,32 +337,36 @@ export const ProxyChain = ({
   onMarkUnsavedChanges,
   mode,
   selectedGroup,
+  busy,
+  setBusy,
+  runtime,
+  refreshStatus,
+  beforeChange,
 }: ProxyChainProps) => {
   const theme = useTheme()
   const { t } = useTranslation()
   const chainWarning = t('proxies.page.chain.warning')
-  const { proxyView } = useProxiesData()
+  const { proxyView: sharedView } = useProxiesData()
+  const proxyView = runtime === undefined ? sharedView : runtime?.view
   const { refreshProxy } = useAppRefreshers()
-  const { data: runtimeConfig } = useRuntimeConfig(true)
-  const [isConnecting, setIsConnecting] = useState(false)
-  const recordSelection = useRecordSelection()
+  const { data: runtimeConfig, refetch: refreshRuntime } = useRuntimeConfig(
+    runtime === undefined,
+  )
+  const runtimeProxies =
+    runtime?.proxies ??
+    (runtimeConfig as RuntimeConfigWithProxySequence | null)?.proxies
   const markUnsavedChanges = useCallback(() => {
     onMarkUnsavedChanges?.()
   }, [onMarkUnsavedChanges])
 
   const candidates = useMemo(() => {
-    if (!proxyView) return []
-    if (mode === 'rule' && selectedGroup) {
-      return selectRuleChainMembers(proxyView, selectedGroup).flatMap(
-        ({ member }) => (member.kind === 'node' ? [member.node] : []),
-      )
-    }
-    if (!runtimeConfig) return []
-    const runtimeProxies = (
-      runtimeConfig as RuntimeConfigWithProxySequence | null
-    )?.proxies
-    return selectGlobalChainNodes(proxyView, runtimeProxies)
-  }, [mode, proxyView, runtimeConfig, selectedGroup])
+    if (!proxyView || (mode !== 'rule' && mode !== 'global')) return []
+    return chainCandidates(
+      { view: proxyView, proxies: runtimeProxies },
+      mode,
+      selectedGroup ?? '',
+    )
+  }, [mode, proxyView, runtimeProxies, selectedGroup])
 
   const currentProxyChain = useMemo(
     () =>
@@ -369,31 +380,25 @@ export const ProxyChain = ({
     [candidates, proxyChain, proxyView],
   )
 
-  const isConnected = useMemo(() => {
-    if (!proxyView || currentProxyChain.length === 0) {
-      return false
-    }
-
-    const lastNode = currentProxyChain[currentProxyChain.length - 1]
-    if (localStorage.getItem('proxy-chain-exit-node') === lastNode.name) {
-      return true
-    }
-    if (currentProxyChain.length < 2) return false
-
-    if (mode === 'global') {
-      return proxyView.global?.now === lastNode.name
-    }
-
-    if (!selectedGroup) {
-      return false
-    }
-
-    const proxyChainGroup = proxyView.groups.find(
-      (group) => group.name === selectedGroup,
-    )
-
-    return proxyChainGroup?.now === lastNode.name
-  }, [proxyView, currentProxyChain, mode, selectedGroup])
+  const group =
+    mode === 'global'
+      ? proxyView?.global
+      : proxyView?.groups.find(({ name }) => name === selectedGroup)
+  const exit = currentProxyChain.at(-1)?.name
+  const savedExit = localStorage.getItem('proxy-chain-exit-node')
+  const modeMatches = runtime === undefined || runtime?.mode === mode
+  const isConnected = Boolean(
+    modeMatches &&
+      group &&
+      group.now === exit &&
+      (runtime ||
+        (savedExit === exit &&
+          localStorage.getItem('proxy-chain-group') === group.name)) &&
+      matchesRuntimeChain(
+        currentProxyChain.map(({ name }) => name),
+        runtimeProxies,
+      ),
+  )
 
   // 监听链的变化，但排除从配置加载的情况
   const chainLengthRef = useRef(currentProxyChain.length)
@@ -411,8 +416,9 @@ export const ProxyChain = ({
   const handleDragEnd = useCallback(
     (event: DragEndEvent) => {
       const { operation, canceled } = event
-      const { source, target } = operation
-      if (canceled || !target || !isSortable(source)) return
+      const { source } = operation
+      // A drop between cards can have no collision target after optimistic sorting.
+      if (busy || canceled || !isSortable(source)) return
 
       const { index: newIndex, initialIndex: oldIndex } = source.sortable
       if (
@@ -428,121 +434,68 @@ export const ProxyChain = ({
       onUpdateChain(arrayMove(currentProxyChain, oldIndex, newIndex))
       markUnsavedChanges()
     },
-    [currentProxyChain, onUpdateChain, markUnsavedChanges],
+    [busy, currentProxyChain, onUpdateChain, markUnsavedChanges],
   )
 
   const handleRemoveProxy = useCallback(
     (id: string) => {
+      if (busy) return
       const newChain = currentProxyChain.filter((item) => item.id !== id)
       onUpdateChain(newChain)
       markUnsavedChanges()
     },
-    [currentProxyChain, onUpdateChain, markUnsavedChanges],
+    [busy, currentProxyChain, onUpdateChain, markUnsavedChanges],
   )
 
-  const handleConnect = useCallback(async () => {
-    if (isConnected) {
-      setIsConnecting(true)
-      try {
-        await updateProxyChainConfigInRuntime(null)
-
-        const targetGroup =
-          mode === 'global'
-            ? 'GLOBAL'
-            : selectedGroup || localStorage.getItem('proxy-chain-group')
-
-        if (targetGroup) {
-          try {
-            await selectNodeForGroup(targetGroup, 'DIRECT')
-            recordSelection(targetGroup, 'DIRECT')
-          } catch {
-            if (currentProxyChain.length >= 1) {
-              try {
-                await selectNodeForGroup(targetGroup, currentProxyChain[0].name)
-                recordSelection(targetGroup, currentProxyChain[0].name)
-              } catch {
-                // ignore
-              }
-            }
-          }
-        }
-
-        localStorage.removeItem('proxy-chain-group')
-        localStorage.removeItem('proxy-chain-exit-node')
-        localStorage.removeItem('proxy-chain-items')
-
-        await closeAllConnections()
-        await refreshProxy()
-
-        onUpdateChain([])
-      } catch (error) {
-        console.error('Failed to disconnect from proxy chain:', error)
-        alert(t('proxies.page.chain.disconnectFailed'))
-      } finally {
-        setIsConnecting(false)
-      }
-      return
-    }
-
-    if (mode === 'global' && proxyView?.global === null) {
-      alert(t('proxies.page.chain.connectFailed'))
-      return
-    }
-
-    if (
-      currentProxyChain.length < 2 ||
-      currentProxyChain.some(({ recordId }) => !recordId)
-    ) {
-      alert(t('proxies.page.chain.minimumNodes'))
-      return
-    }
-
-    setIsConnecting(true)
+  const handleClear = async (disconnect: boolean) => {
+    if (busy) return
+    setBusy(true)
     try {
-      // 第一步：保存链式代理配置
-      const chainProxies = currentProxyChain.map((node) => node.name)
-      debugLog('Saving chain config:', chainProxies)
-      await updateProxyChainConfigInRuntime(chainProxies)
-      debugLog('Chain configuration saved successfully')
-
-      // 第二步：连接到代理链的最后一个节点
-      const lastNode = currentProxyChain[currentProxyChain.length - 1]
-      debugLog(`Connecting to proxy chain, last node: ${lastNode.name}`)
-
-      // 根据模式确定使用的代理组名称
-      if (mode !== 'global' && !selectedGroup) {
-        throw new Error('规则模式下必须选择代理组')
+      await beforeChange?.('clear')
+      await clearProxyChain()
+      onUpdateChain([])
+      if (disconnect && group) {
+        const fallback = group.members.some(({ name }) => name === 'DIRECT')
+          ? 'DIRECT'
+          : currentProxyChain[0]?.name
+        if (fallback) {
+          await selectNodeForGroup(group.name, fallback)
+          await recordSelectedNode(group.name, fallback)
+        }
+        await closeAllConnections()
       }
-
-      const targetGroup = mode === 'global' ? 'GLOBAL' : selectedGroup
-
-      await selectNodeForGroup(targetGroup || 'GLOBAL', lastNode.name)
-      // The chain moves the group like any other selection, so the profile has to learn about
-      // it: what the profile holds is what gets re-applied the next time the core starts.
-      recordSelection(targetGroup || 'GLOBAL', lastNode.name)
-      localStorage.setItem('proxy-chain-group', targetGroup || 'GLOBAL')
-      localStorage.setItem('proxy-chain-exit-node', lastNode.name)
-
-      // 刷新代理信息以更新连接状态
-      refreshProxy()
-      debugLog('Successfully connected to proxy chain')
     } catch (error) {
-      console.error('Failed to connect to proxy chain:', error)
-      alert(t('proxies.page.chain.connectFailed'))
+      showNotice.error(error)
     } finally {
-      setIsConnecting(false)
+      await Promise.all([
+        refreshStatus ? refreshStatus() : refreshRuntime(),
+        refreshProxy(),
+      ]).catch(showNotice.error)
+      setBusy(false)
     }
-  }, [
-    currentProxyChain,
-    isConnected,
-    t,
-    refreshProxy,
-    mode,
-    proxyView,
-    selectedGroup,
-    onUpdateChain,
-    recordSelection,
-  ])
+  }
+
+  const handleConnect = async () => {
+    if (isConnected) return handleClear(true)
+    if (busy || !modeMatches || !group || !exit) return
+    setBusy(true)
+    try {
+      await beforeChange?.('apply')
+      await applyProxyChain(
+        group.name,
+        currentProxyChain.map(({ name }) => name),
+      )
+      await recordSelectedNode(group.name, exit)
+    } catch (error) {
+      showNotice.error(error)
+    } finally {
+      await Promise.all([
+        refreshStatus ? refreshStatus() : refreshRuntime(),
+        refreshProxy(),
+      ]).catch(showNotice.error)
+      setBusy(false)
+    }
+  }
 
   // 处理链式代理配置数据
   useEffect(() => {
@@ -589,23 +542,23 @@ export const ProxyChain = ({
           />
         </Box>
         <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-          {currentProxyChain.length > 0 && (
+          {(currentProxyChain.length > 0 ||
+            (runtime === undefined ? savedExit : runtime?.active)) && (
             <IconButton
               size="small"
-              onClick={() => {
-                updateProxyChainConfigInRuntime(null)
-                localStorage.removeItem('proxy-chain-group')
-                localStorage.removeItem('proxy-chain-exit-node')
-                localStorage.removeItem('proxy-chain-items')
-                onUpdateChain([])
-              }}
+              disabled={busy || runtime === null}
+              onClick={() => handleClear(false)}
               sx={{
                 color: theme.palette.error.main,
                 '&:hover': {
                   backgroundColor: theme.palette.error.light + '20',
                 },
               }}
-              title={t('proxies.page.actions.clearChainConfig')}
+              title={
+                runtime === undefined
+                  ? t('proxies.page.actions.clearChainConfig')
+                  : '清除运行时代理链和当前草稿'
+              }
             >
               <DeleteIcon fontSize="small" />
             </IconButton>
@@ -616,14 +569,14 @@ export const ProxyChain = ({
             startIcon={isConnected ? <LinkOff /> : <Link />}
             onClick={handleConnect}
             disabled={
-              isConnecting ||
+              busy ||
+              !modeMatches ||
               (!isConnected &&
                 (currentProxyChain.length < 2 ||
                   currentProxyChain.some(
                     ({ recordId }) => recordId === undefined,
                   ) ||
-                  (mode === 'global' && proxyView?.global === null) ||
-                  (mode !== 'global' && !selectedGroup)))
+                  !group))
             }
             color={isConnected ? 'error' : 'success'}
             sx={{
@@ -635,7 +588,7 @@ export const ProxyChain = ({
                 : undefined
             }
           >
-            {isConnecting
+            {busy
               ? t('proxies.page.actions.connecting')
               : isConnected
                 ? t('proxies.page.actions.disconnect')

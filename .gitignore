@@ -9,6 +9,7 @@ dist/
 .vite/
 *.tsbuildinfo
 pnpm-debug.log*
+.pnpm-store/
 
 # Third-party reference clones and official sidecars (never commit)
 third_party/

@@ -11,12 +11,16 @@ use std::future::Future;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 
-use axum::Router;
+use axum::extract::Request;
+use axum::http::{header, StatusCode};
+use axum::middleware::{self, Next};
+use axum::response::IntoResponse;
+use axum::{Json, Router};
 use tokio::net::TcpListener;
 
-pub use state::AppState;
 #[cfg(target_os = "macos")]
 pub use gateway::run_helper;
+pub use state::AppState;
 
 pub const DEFAULT_LISTEN_HOST: Ipv4Addr = Ipv4Addr::LOCALHOST;
 pub const DEFAULT_LISTEN_PORT: u16 = 9780;
@@ -85,12 +89,48 @@ impl ControlPlane {
         kernel: PathBuf,
         token: String,
     ) -> Result<Self, ControlPlaneError> {
-        if uuid::Uuid::parse_str(&token).is_err() {
-            return Err(ControlPlaneError::Storage("桌面会话令牌无效".into()));
-        }
-        let listener = bind_listener(config.listen_addr).await?;
+        let listener = bind_desktop_listener(config.listen_addr, &token).await?;
         let (app, gateway, workbench) = workbench::router(config.data_dir, kernel, token)?;
-        Ok(Self { listener, app, gateway: Some(gateway), workbench: Some(workbench) })
+        Ok(Self {
+            listener,
+            app,
+            gateway: Some(gateway),
+            workbench: Some(workbench),
+        })
+    }
+
+    pub async fn bind_gateway(
+        config: ControlPlaneConfig,
+        token: String,
+    ) -> Result<Self, ControlPlaneError> {
+        let listener = bind_desktop_listener(config.listen_addr, &token).await?;
+        let gateway = gateway::Service::new(AppState::open(config.data_dir)?);
+        let bearer = format!("Bearer {token}");
+        let app = gateway.router().route_layer(middleware::from_fn(
+            move |request: Request, next: Next| {
+                let authorized = request
+                    .headers()
+                    .get(header::AUTHORIZATION)
+                    .is_some_and(|value| value.as_bytes() == bearer.as_bytes());
+                async move {
+                    if authorized {
+                        next.run(request).await
+                    } else {
+                        (
+                            StatusCode::UNAUTHORIZED,
+                            Json(serde_json::json!({"message": "桌面会话已失效"})),
+                        )
+                            .into_response()
+                    }
+                }
+            },
+        ));
+        Ok(Self {
+            listener,
+            app,
+            gateway: Some(gateway),
+            workbench: None,
+        })
     }
 
     pub fn listen_addr(&self) -> SocketAddr {
@@ -121,6 +161,16 @@ impl ControlPlane {
     }
 }
 
+async fn bind_desktop_listener(
+    address: SocketAddr,
+    token: &str,
+) -> Result<TcpListener, ControlPlaneError> {
+    if uuid::Uuid::parse_str(token).is_err() {
+        return Err(ControlPlaneError::Storage("桌面会话令牌无效".into()));
+    }
+    bind_listener(address).await
+}
+
 async fn bind_listener(address: SocketAddr) -> Result<TcpListener, ControlPlaneError> {
     if address.ip() != DEFAULT_LISTEN_HOST {
         return Err(ControlPlaneError::ListenNotLoopback);
@@ -143,5 +193,63 @@ fn map_bind_error(addr: SocketAddr, source: std::io::Error) -> ControlPlaneError
         ControlPlaneError::PortInUse
     } else {
         ControlPlaneError::Bind { addr, source }
+    }
+}
+
+#[cfg(test)]
+mod gateway_session_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn gateway_only_requires_the_desktop_token_and_exposes_only_gateway() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = ControlPlaneConfig::new(dir.path().to_owned());
+        config.listen_addr.set_port(0);
+        assert!(ControlPlane::bind_gateway(config.clone(), String::new())
+            .await
+            .is_err());
+        let token = uuid::Uuid::new_v4().to_string();
+        let plane = ControlPlane::bind_gateway(config, token.clone())
+            .await
+            .unwrap();
+        let url = format!("http://{}", plane.listen_addr());
+        let (close, closed) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(plane.serve_until(async {
+            let _ = closed.await;
+        }));
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let gateway = format!("{url}/gateway");
+        for request in [
+            client.get(&gateway),
+            client.put(&gateway).bearer_auth("other"),
+        ] {
+            assert_eq!(
+                request.send().await.unwrap().status(),
+                StatusCode::UNAUTHORIZED
+            );
+        }
+        // Invalid input exercises the authenticated handler before it contacts the helper.
+        let response = client.put(&gateway).bearer_auth(&token)
+            .json(&serde_json::json!({"enabled": true, "interfaceName": "", "subnet": "192.168.55.0/24"}))
+            .send().await.unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            response.json::<serde_json::Value>().await.unwrap()["message"],
+            "interface_required"
+        );
+        for path in ["/workbench", "/config"] {
+            assert_eq!(
+                client
+                    .get(format!("{url}{path}"))
+                    .bearer_auth(&token)
+                    .send()
+                    .await
+                    .unwrap()
+                    .status(),
+                StatusCode::NOT_FOUND
+            );
+        }
+        close.send(()).unwrap();
+        server.await.unwrap().unwrap();
     }
 }

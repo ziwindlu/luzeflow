@@ -1,5 +1,10 @@
+mod leases;
+
 use std::net::Ipv4Addr;
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
 
 use super::GATEWAY_IP;
 
@@ -29,10 +34,7 @@ struct Request<'a> {
 impl<'a> Request<'a> {
     fn parse(packet: &'a [u8]) -> Option<Self> {
         let header = packet.get(..240)?;
-        if header[..4] != [1, 1, 6, 0]
-            || header[24..28] != [0; 4]
-            || header[236..240] != COOKIE
-        {
+        if header[..4] != [1, 1, 6, 0] || header[24..28] != [0; 4] || header[236..240] != COOKIE {
             return None;
         }
         let mac: [u8; 6] = header[28..34].try_into().ok()?;
@@ -86,15 +88,17 @@ impl<'a> Request<'a> {
     }
 }
 
-struct Lease {
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+struct Lease<T> {
     client: Option<[u8; 6]>,
     address: Ipv4Addr,
-    expires: Instant,
+    expires: T,
 }
 
 pub(super) struct Server {
     dns: Ipv4Addr,
-    leases: Vec<Lease>,
+    leases: Vec<Lease<Instant>>,
+    path: PathBuf,
 }
 
 pub(super) struct Response {
@@ -103,11 +107,7 @@ pub(super) struct Response {
 }
 
 impl Server {
-    pub fn new(dns: Ipv4Addr) -> Self {
-        Self { dns, leases: Vec::new() }
-    }
-
-    pub fn handle(&mut self, packet: &[u8], source: Ipv4Addr, now: Instant) -> Option<Response> {
+    fn handle(&mut self, packet: &[u8], source: Ipv4Addr, now: Instant) -> Option<Response> {
         let request = Request::parse(packet)?;
         if request.server.is_some_and(|server| server != GATEWAY_IP)
             || (!request.client_ip.is_unspecified() && request.client_ip != source)
@@ -115,17 +115,27 @@ impl Server {
             return None;
         }
         self.leases.retain(|lease| lease.expires > now);
-        let current = self.leases.iter().find(|lease| lease.client == Some(request.mac));
+        let current = self
+            .leases
+            .iter()
+            .find(|lease| lease.client == Some(request.mac));
         match request.kind {
             RequestKind::Discover => {
                 let address = current.map(|lease| lease.address).or_else(|| {
-                    request.requested
+                    request
+                        .requested
                         .filter(|address| self.available(*address, request.mac))
-                        .or_else(|| POOL.map(|last| Ipv4Addr::new(192, 168, 55, last))
-                            .find(|address| self.available(*address, request.mac)))
+                        .or_else(|| {
+                            POOL.map(|last| Ipv4Addr::new(192, 168, 55, last))
+                                .find(|address| self.available(*address, request.mac))
+                        })
                 })?;
                 if current.is_none() {
-                    self.reserve(request.mac, address, now + Duration::from_secs(OFFER_SECONDS));
+                    self.reserve(
+                        request.mac,
+                        address,
+                        now + Duration::from_secs(OFFER_SECONDS),
+                    );
                 }
                 Some(self.reply(&request, 2, address, true))
             }
@@ -138,7 +148,11 @@ impl Server {
                 if !self.available(address, request.mac) {
                     return Some(self.reply(&request, 6, Ipv4Addr::UNSPECIFIED, false));
                 }
-                self.reserve(request.mac, address, now + Duration::from_secs(u64::from(LEASE_SECONDS)));
+                self.reserve(
+                    request.mac,
+                    address,
+                    now + Duration::from_secs(u64::from(LEASE_SECONDS)),
+                );
                 Some(self.reply(&request, 5, address, true))
             }
             RequestKind::Decline => {
@@ -156,27 +170,33 @@ impl Server {
                 });
                 None
             }
-            RequestKind::Inform => {
-                is_client_address(request.client_ip)
-                    .then(|| self.reply(&request, 5, Ipv4Addr::UNSPECIFIED, false))
-            }
+            RequestKind::Inform => is_client_address(request.client_ip)
+                .then(|| self.reply(&request, 5, Ipv4Addr::UNSPECIFIED, false)),
         }
     }
 
     fn available(&self, address: Ipv4Addr, client: [u8; 6]) -> bool {
         let [_, _, _, last] = address.octets();
-        is_client_address(address) && POOL.contains(&last) && !self.leases.iter().any(|lease| {
-            lease.address == address && lease.client != Some(client)
-        })
+        is_client_address(address)
+            && POOL.contains(&last)
+            && !self
+                .leases
+                .iter()
+                .any(|lease| lease.address == address && lease.client != Some(client))
     }
 
     fn reserve(&mut self, client: [u8; 6], address: Ipv4Addr, expires: Instant) {
         self.leases.retain(|lease| lease.client != Some(client));
-        self.leases.push(Lease { client: Some(client), address, expires });
+        self.leases.push(Lease {
+            client: Some(client),
+            address,
+            expires,
+        });
     }
 
     fn reply(&self, request: &Request<'_>, kind: u8, address: Ipv4Addr, lease: bool) -> Response {
-        let broadcast = kind == 6 || request.client_ip.is_unspecified() || request.header[10] & 128 != 0;
+        let broadcast =
+            kind == 6 || request.client_ip.is_unspecified() || request.header[10] & 128 != 0;
         let mut bytes = vec![0; 240];
         bytes[..3].copy_from_slice(&[2, 1, 6]);
         bytes[4..8].copy_from_slice(&request.header[4..8]);
@@ -203,7 +223,11 @@ impl Server {
         bytes.push(255);
         bytes.resize(300, 0);
         Response {
-            to: if broadcast { Ipv4Addr::BROADCAST } else { request.client_ip },
+            to: if broadcast {
+                Ipv4Addr::BROADCAST
+            } else {
+                request.client_ip
+            },
             bytes,
         }
     }
@@ -232,47 +256,179 @@ mod tests {
 
     #[test]
     fn offers_distinct_leases_and_acks_selected_address() {
-        let mut server = Server::new(Ipv4Addr::new(9, 9, 9, 9));
+        let directory = tempfile::tempdir().unwrap();
+        let mut server = Server::persistent(
+            Ipv4Addr::new(9, 9, 9, 9),
+            directory.path().join("leases.json"),
+        )
+        .unwrap();
         let now = Instant::now();
-        let offer = server.handle(&packet(1, 1, &[]), Ipv4Addr::UNSPECIFIED, now).unwrap();
+        let offer = server
+            .handle(&packet(1, 1, &[]), Ipv4Addr::UNSPECIFIED, now)
+            .unwrap();
         assert_eq!(offer.to, Ipv4Addr::BROADCAST);
         assert_eq!(&offer.bytes[16..20], &[192, 168, 55, 20]);
-        let offer = server.handle(&packet(1, 2, &[]), Ipv4Addr::UNSPECIFIED, now).unwrap();
+        let offer = server
+            .handle(&packet(1, 2, &[]), Ipv4Addr::UNSPECIFIED, now)
+            .unwrap();
         assert_eq!(&offer.bytes[16..20], &[192, 168, 55, 21]);
         let request = packet(3, 1, &[50, 4, 192, 168, 55, 20, 54, 4, 192, 168, 55, 1]);
         let ack = server.handle(&request, Ipv4Addr::UNSPECIFIED, now).unwrap();
         assert_eq!(&ack.bytes[240..243], &[53, 1, 5]);
         assert_eq!(&ack.bytes[16..20], &[192, 168, 55, 20]);
-        assert!(ack.bytes.windows(6).any(|bytes| bytes == [6, 4, 9, 9, 9, 9]));
+        assert!(ack
+            .bytes
+            .windows(6)
+            .any(|bytes| bytes == [6, 4, 9, 9, 9, 9]));
         let conflict = packet(3, 3, &[50, 4, 192, 168, 55, 20]);
-        let nak = server.handle(&conflict, Ipv4Addr::UNSPECIFIED, now).unwrap();
+        let nak = server
+            .handle(&conflict, Ipv4Addr::UNSPECIFIED, now)
+            .unwrap();
         assert_eq!(nak.bytes[242], 6);
     }
 
     #[test]
     fn discards_other_servers_relays_and_truncated_options() {
-        let mut server = Server::new(Ipv4Addr::new(1, 1, 1, 1));
+        let directory = tempfile::tempdir().unwrap();
+        let mut server = Server::persistent(
+            Ipv4Addr::new(1, 1, 1, 1),
+            directory.path().join("leases.json"),
+        )
+        .unwrap();
         let now = Instant::now();
         let mut relay = packet(1, 1, &[]);
         relay[24] = 10;
-        for invalid in [relay, packet(1, 1, &[54, 4, 192, 168, 55, 2]), packet(1, 1, &[50, 4, 192])] {
-            assert!(server.handle(&invalid, Ipv4Addr::UNSPECIFIED, now).is_none());
+        for invalid in [
+            relay,
+            packet(1, 1, &[54, 4, 192, 168, 55, 2]),
+            packet(1, 1, &[50, 4, 192]),
+        ] {
+            assert!(server
+                .handle(&invalid, Ipv4Addr::UNSPECIFIED, now)
+                .is_none());
         }
         assert!(server.leases.is_empty());
     }
 
     #[test]
     fn renews_existing_lease_and_reuses_expired_offer() {
-        let mut server = Server::new(Ipv4Addr::new(1, 1, 1, 1));
+        let directory = tempfile::tempdir().unwrap();
+        let mut server = Server::persistent(
+            Ipv4Addr::new(1, 1, 1, 1),
+            directory.path().join("leases.json"),
+        )
+        .unwrap();
         let now = Instant::now();
-        server.handle(&packet(1, 1, &[]), Ipv4Addr::UNSPECIFIED, now).unwrap();
+        server
+            .handle(&packet(1, 1, &[]), Ipv4Addr::UNSPECIFIED, now)
+            .unwrap();
         let later = now + Duration::from_secs(61);
-        let offer = server.handle(&packet(1, 2, &[]), Ipv4Addr::UNSPECIFIED, later).unwrap();
+        let offer = server
+            .handle(&packet(1, 2, &[]), Ipv4Addr::UNSPECIFIED, later)
+            .unwrap();
         assert_eq!(&offer.bytes[16..20], &[192, 168, 55, 20]);
         let mut renewal = packet(3, 2, &[]);
         renewal[12..16].copy_from_slice(&[192, 168, 55, 20]);
         let ip = Ipv4Addr::new(192, 168, 55, 20);
-        assert!(server.handle(&renewal, Ipv4Addr::UNSPECIFIED, later).is_none());
+        assert!(server
+            .handle(&renewal, Ipv4Addr::UNSPECIFIED, later)
+            .is_none());
         assert_eq!(server.handle(&renewal, ip, later).unwrap().to, ip);
+    }
+
+    #[test]
+    fn acknowledged_lease_survives_restart_and_release() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("leases.json");
+        let dns = Ipv4Addr::new(1, 1, 1, 1);
+        let source = Ipv4Addr::UNSPECIFIED;
+        let address = [192, 168, 55, 20];
+        let request = packet(3, 1, &[50, 4, 192, 168, 55, 20]);
+        let mut server = Server::persistent(dns, path.clone()).unwrap();
+        let ack = server
+            .handle_durable(&request, source, Instant::now())
+            .unwrap()
+            .unwrap();
+        assert_eq!(ack.bytes[242], 5);
+        drop(server);
+
+        let mut server = Server::persistent(dns, path.clone()).unwrap();
+        let after_offer = Instant::now() + Duration::from_secs(OFFER_SECONDS + 1);
+        let nak = server
+            .handle_durable(
+                &packet(3, 2, &[50, 4, 192, 168, 55, 20]),
+                source,
+                after_offer,
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(nak.bytes[242], 6);
+        let offer = server
+            .handle_durable(&packet(1, 2, &[]), source, after_offer)
+            .unwrap()
+            .unwrap();
+        assert_eq!(&offer.bytes[16..20], &[192, 168, 55, 21]);
+        let mut release = packet(7, 1, &[]);
+        release[12..16].copy_from_slice(&address);
+        assert!(server
+            .handle_durable(&release, address.into(), after_offer)
+            .unwrap()
+            .is_none());
+        drop(server);
+
+        let mut server = Server::persistent(dns, path).unwrap();
+        let offer = server
+            .handle_durable(&packet(1, 3, &[]), source, Instant::now())
+            .unwrap()
+            .unwrap();
+        assert_eq!(&offer.bytes[16..20], &address);
+    }
+
+    #[test]
+    fn failed_lease_write_returns_no_ack_and_rolls_back() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("leases.json");
+        let mut server = Server::persistent(Ipv4Addr::LOCALHOST, path.clone()).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        let request = packet(3, 1, &[50, 4, 192, 168, 55, 20]);
+        assert!(server
+            .handle_durable(&request, Ipv4Addr::UNSPECIFIED, Instant::now())
+            .is_err());
+        assert!(server.leases.is_empty());
+        std::fs::remove_dir(&path).unwrap();
+        let other = packet(3, 2, &[50, 4, 192, 168, 55, 20]);
+        let ack = server
+            .handle_durable(&other, Ipv4Addr::UNSPECIFIED, Instant::now())
+            .unwrap()
+            .unwrap();
+        assert_eq!(ack.bytes[242], 5);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn repeated_discover_keeps_the_existing_private_file() {
+        use std::os::unix::fs::MetadataExt;
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("leases.json");
+        let mut server = Server::persistent(Ipv4Addr::LOCALHOST, path.clone()).unwrap();
+        let discover = packet(1, 1, &[]);
+        let now = Instant::now();
+        let offered = server
+            .handle_durable(&discover, Ipv4Addr::UNSPECIFIED, now)
+            .unwrap()
+            .unwrap();
+        let first = std::fs::metadata(&path).unwrap();
+        assert_eq!(first.mode() & 0o777, 0o600);
+        let repeated = server
+            .handle_durable(
+                &discover,
+                Ipv4Addr::UNSPECIFIED,
+                now + Duration::from_secs(1),
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(offered.bytes, repeated.bytes);
+        assert_eq!(std::fs::metadata(&path).unwrap().ino(), first.ino());
     }
 }

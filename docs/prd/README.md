@@ -55,13 +55,15 @@ v1 不服务：Windows/Linux 桌面、JS hook、钉死证书绕过、一键 Wi-F
 | P11 | [CLI](P11-cli.md) | [spec](../spec/P11-cli.md) | 命令行客户端，不直连 sidecar |
 | P12 | [MCP](P12-mcp.md) | [spec](../spec/P12-mcp.md) | Agent 工具面映射 OpenAPI |
 | P13 | [退出与崩溃](P13-shutdown.md) | [spec](../spec/P13-shutdown.md) | 退出回收代理/TUN/网关，崩溃可清理 |
-| P14 | [隐私与许可](P14-privacy-license.md) | [spec](../spec/P14-privacy-license.md) | 无遥测、GPL-3.0-only、不抄 Verge 源码 |
+| P14 | [隐私与许可](P14-privacy-license.md) | [spec](../spec/P14-privacy-license.md) | 无遥测、GPL-3.0-only、保留上游作者与源码来源 |
 | P15 | [内核日志](P15-kernel-logs.md) | [spec](../spec/P15-kernel-logs.md) | 查看和筛选近期代理日志 |
 | P16 | [Mac Tailscale 出口](P16-tailscale-exit.md) | [spec](../spec/P16-tailscale-exit.md) | 用已安装客户端管理 Mac 本机的尾网出口 |
 | P17 | [分流规则](P17-routing-rules.md) | [spec](../spec/P17-routing-rules.md) | 表单新增自定义规则，订阅规则独立展示 |
 | P18 | [DNS 配置](P18-dns.md) | [spec](../spec/P18-dns.md) | 查看内核 DNS 来源，独立配置本地覆写 |
 | P19 | [网关 VLAN](P19-gateway-vlan.md) | [spec](../spec/P19-gateway-vlan.md) | 显式选择以太网父口与 802.1Q 标签，为独立 VLAN 提供网关 |
 | P20 | [网关 Tailscale 出口](P20-gateway-tailscale.md) | [spec](../spec/P20-gateway-tailscale.md) | 让下游转发流量可选 Mac 当前的 Tailscale 出口 |
+| P21 | [系统路由表](P21-system-routes.md) | [spec](../spec/P21-system-routes.md) | 查看系统路由并管理应用创建的 IPv4 静态路由 |
+| P22 | [多级代理](P22-proxy-chains.md) | [spec](../spec/P22-proxy-chains.md) | 按跳编排、应用和清除代理链 |
 
 ## v1 必须有 / 明确不做
 
@@ -99,7 +101,7 @@ v1 不服务：Windows/Linux 桌面、JS hook、钉死证书绕过、一键 Wi-F
 
 ## GUI 信息架构（跨需求）
 
-v1 窗口最低分组，借鉴 Verge 任务分组，不复制其代码或视觉资产：
+原工作台的窗口分组如下。当前 fork 使用上游导航并加入五个管理入口。
 
 1. 概览：内核、混合端口、系统代理、TUN、检视、网关
 2. 订阅：名称/来源、更新时间、导入/刷新、只读预览

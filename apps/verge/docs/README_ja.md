@@ -77,7 +77,7 @@ Windows (x64/x86)、Linux (x64/arm64)、macOS 10.15+ (Intel/Apple) をサポー�
 ## 機能
 
 - 高性能な Rust と Tauri 2 フレームワークに基づくデスクトップアプリ
-- 組み込みの [Clash.Meta (mihomo)](https://github.com/MetaCubeX/mihomo) コアを搭載し、`Alpha` チャンネルへの切り替えも可能
+- 安定版の [Clash Meta](https://wiki.metacubex.one/) コアを同梱しています。
 - テーマカラーやプロキシグループ／トレイアイコン、`CSS Injection` をカスタマイズできる洗練された UI
 - 設定ファイルの管理および拡張（Merge・Script 支援）、構成シンタックスヒントを提供
 - システムプロキシ制御、ガード機能、`TUN`（仮想ネットワークアダプタ）モード
@@ -115,7 +115,7 @@ Clash Verge Rev は、以下のプロジェクトに影響を受けています�
 - [zzzgydi/clash-verge](https://github.com/zzzgydi/clash-verge): Tauri ベースの Clash GUI。Windows / macOS / Linux に対応。
 - [tauri-apps/tauri](https://github.com/tauri-apps/tauri): Web フロントエンドで小型・高速・安全なデスクトップアプリを構築するためのフレームワーク。
 - [Dreamacro/clash](https://github.com/Dreamacro/clash): Go 製のルールベーストンネル。
-- [MetaCubeX/mihomo](https://github.com/MetaCubeX/mihomo): Go 製のルールベーストンネル。
+- [Clash Meta](https://wiki.metacubex.one/): Go 製のルールベーストンネル。
 - [Fndroid/clash_for_windows_pkg](https://github.com/Fndroid/clash_for_windows_pkg): Windows / macOS 向けの Clash GUI。
 - [vitejs/vite](https://github.com/vitejs/vite): 次世代のフロントエンドツール群。高速な開発体験を提供。
 

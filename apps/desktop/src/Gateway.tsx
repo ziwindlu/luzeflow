@@ -31,7 +31,11 @@ function GatewayStatusPanel({ status }: { status: GatewayStatus | null }) {
                   : "已关闭"
           }
           tone={
-            status?.recoveryRequired ? "warn" : status?.enabled ? "good" : "neutral"
+            status?.recoveryRequired
+              ? "warn"
+              : status?.enabled
+                ? "good"
+                : "neutral"
           }
         />
         {status && (
@@ -355,9 +359,10 @@ export function Gateway({
             )}
           </div>
         </div>
-        {status?.enabled && !status.recoveryRequired && draft && !configured && (
-          <p>先关闭网关，再启用草稿配置。</p>
-        )}
+        {status?.enabled &&
+          !status.recoveryRequired &&
+          draft &&
+          !configured && <p>先关闭网关，再启用草稿配置。</p>}
         <div className="button-row gateway-actions">
           {draft && !configured && (
             <button

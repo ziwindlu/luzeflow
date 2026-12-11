@@ -11,6 +11,7 @@ import {
   VerticalAlignTopRounded,
 } from '@mui/icons-material'
 import {
+  Alert,
   Autocomplete,
   Box,
   Button,
@@ -25,15 +26,7 @@ import {
   styled,
 } from '@mui/material'
 import { useLockFn } from 'ahooks'
-import * as yaml from 'js-yaml'
-import {
-  startTransition,
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-} from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import {
@@ -44,7 +37,7 @@ import {
   VirtualList,
 } from '@/components/base'
 import { RuleItem } from '@/components/profile/rule-item'
-import { readProfileFile, saveProfileFile } from '@/services/cmds'
+import { readProfileFile } from '@/services/cmds'
 import { showNotice } from '@/services/notice-service'
 import { useThemeMode } from '@/services/states'
 import type { TranslationKey } from '@/types/generated/i18n-keys'
@@ -54,13 +47,22 @@ import getSystem from '@/utils/get-system'
 import { isValidIpCidr } from '@/utils/network'
 import { parseYamlSafe } from '@/utils/yaml'
 
+import {
+  moveRule,
+  parseRuleSequences,
+  replaceRule,
+  saveRuleEdits,
+  serializeRuleSequences,
+} from './rules-editor-model'
+
 interface Props {
   groupsUid: string
   mergeUid: string
   profileUid: string
   property: string
   open: boolean
-  onClose: () => void
+  inline?: boolean
+  onClose?: () => void
   onSave?: (prev?: string, curr?: string) => void
 }
 
@@ -157,7 +159,7 @@ const rules: {
   },
   {
     name: 'IN-PORT',
-    example: '7897',
+    example: '7890',
     validator: (value) => portValidator(value),
   },
   {
@@ -200,7 +202,7 @@ const rules: {
   },
   {
     name: 'IN-USER',
-    example: 'mihomo',
+    example: 'guest',
   },
   {
     name: 'IN-NAME',
@@ -252,19 +254,17 @@ const PROXY_POLICY_LABEL_KEYS: Record<string, TranslationKey> =
     {} as Record<string, TranslationKey>,
   )
 
-const findRealIndex = (
-  list: string[],
-  filtered: string[],
-  filteredIndex: number,
-): number => {
-  const item = filtered[filteredIndex]
-  if (item === undefined) return -1
-  return list.indexOf(item)
-}
-
 export const RulesEditorViewer = (props: Props) => {
-  const { groupsUid, mergeUid, profileUid, property, open, onClose, onSave } =
-    props
+  const {
+    groupsUid,
+    mergeUid,
+    profileUid,
+    property,
+    open,
+    inline,
+    onClose,
+    onSave,
+  } = props
   const { t } = useTranslation()
   const themeMode = useThemeMode()
 
@@ -287,10 +287,18 @@ export const RulesEditorViewer = (props: Props) => {
   const [prependSeq, setPrependSeq] = useState<string[]>([])
   const [appendSeq, setAppendSeq] = useState<string[]>([])
   const [deleteSeq, setDeleteSeq] = useState<string[]>([])
-  const hasLoadedSeqConfigRef = useRef(false)
+  const [ready, setReady] = useState(false)
+  const [loadFailed, setLoadFailed] = useState(false)
+  const loadController = useRef<AbortController | null>(null)
+  const [saving, setSaving] = useState(false)
+  const [edit, setEdit] = useState<{
+    section: 'prepend' | 'append'
+    index: number
+    raw: string
+  } | null>(null)
 
   const filteredPrependSeq = useMemo(
-    () => prependSeq.filter((rule) => match(rule)),
+    () => prependSeq.flatMap((rule, i) => (match(rule) ? [i] : [])),
     [prependSeq, match],
   )
   const filteredRuleList = useMemo(
@@ -298,7 +306,7 @@ export const RulesEditorViewer = (props: Props) => {
     [ruleList, match],
   )
   const filteredAppendSeq = useMemo(
-    () => appendSeq.filter((rule) => match(rule)),
+    () => appendSeq.flatMap((rule, i) => (match(rule) ? [i] : [])),
     [appendSeq, match],
   )
 
@@ -307,11 +315,12 @@ export const RulesEditorViewer = (props: Props) => {
     if (filteredPrependSeq.length > 0 && index === 0) {
       return (
         <>
-          {filteredPrependSeq.map((item, itemIndex) => {
+          {filteredPrependSeq.map((index, itemIndex) => {
+            const item = prependSeq[index]
             return (
               <SortableItem
-                key={item}
-                id={`prepend:${item}`}
+                key={`prepend:${index}:${item}`}
+                id={`prepend:${index}:${item}`}
                 index={itemIndex}
                 group="prepend"
                 style={{ margin: '8px 0' }}
@@ -319,14 +328,17 @@ export const RulesEditorViewer = (props: Props) => {
                 <RuleItem
                   type="prepend"
                   ruleRaw={item}
+                  onEdit={() =>
+                    setEdit({ section: 'prepend', index, raw: item })
+                  }
                   onDelete={() => {
-                    setPrependSeq(prependSeq.filter((v) => v !== item))
+                    setPrependSeq(prependSeq.filter((_, i) => i !== index))
                   }}
                   onAppend={() => {
                     setAppendSeq((prev) =>
                       prev.includes(item) ? prev : [...prev, item],
                     )
-                    setPrependSeq(prependSeq.filter((v) => v !== item))
+                    setPrependSeq(prependSeq.filter((_, i) => i !== index))
                   }}
                 />
               </SortableItem>
@@ -361,11 +373,12 @@ export const RulesEditorViewer = (props: Props) => {
     } else {
       return (
         <>
-          {filteredAppendSeq.map((item, itemIndex) => {
+          {filteredAppendSeq.map((index, itemIndex) => {
+            const item = appendSeq[index]
             return (
               <SortableItem
-                key={item}
-                id={`append:${item}`}
+                key={`append:${index}:${item}`}
+                id={`append:${index}:${item}`}
                 index={itemIndex}
                 group="append"
                 style={{ margin: '8px 0' }}
@@ -373,14 +386,17 @@ export const RulesEditorViewer = (props: Props) => {
                 <RuleItem
                   type="append"
                   ruleRaw={item}
+                  onEdit={() =>
+                    setEdit({ section: 'append', index, raw: item })
+                  }
                   onDelete={() => {
-                    setAppendSeq(appendSeq.filter((v) => v !== item))
+                    setAppendSeq(appendSeq.filter((_, i) => i !== index))
                   }}
                   onPrepend={() => {
                     setPrependSeq((prev) =>
                       prev.includes(item) ? prev : [...prev, item],
                     )
-                    setAppendSeq(appendSeq.filter((v) => v !== item))
+                    setAppendSeq(appendSeq.filter((_, i) => i !== index))
                   }}
                 />
               </SortableItem>
@@ -391,60 +407,6 @@ export const RulesEditorViewer = (props: Props) => {
     }
   }
 
-  const reorder = (list: string[], startIndex: number, endIndex: number) => {
-    const result = Array.from(list)
-    const [removed] = result.splice(startIndex, 1)
-    result.splice(endIndex, 0, removed)
-    return result
-  }
-  const onPrependDragEnd = async (event: DragEndEvent) => {
-    const { operation, canceled } = event
-    const { source, target } = operation
-    if (canceled || !target || !isSortable(source)) return
-
-    const { index: overIndex, initialIndex: activeIndex } = source.sortable
-    const activeRealIndex = findRealIndex(
-      prependSeq,
-      filteredPrependSeq,
-      activeIndex,
-    )
-    const overRealIndex = findRealIndex(
-      prependSeq,
-      filteredPrependSeq,
-      overIndex,
-    )
-    if (
-      activeRealIndex < 0 ||
-      overRealIndex < 0 ||
-      activeRealIndex === overRealIndex
-    ) {
-      return
-    }
-
-    setPrependSeq(reorder(prependSeq, activeRealIndex, overRealIndex))
-  }
-  const onAppendDragEnd = async (event: DragEndEvent) => {
-    const { operation, canceled } = event
-    const { source, target } = operation
-    if (canceled || !target || !isSortable(source)) return
-
-    const { index: overIndex, initialIndex: activeIndex } = source.sortable
-    const activeRealIndex = findRealIndex(
-      appendSeq,
-      filteredAppendSeq,
-      activeIndex,
-    )
-    const overRealIndex = findRealIndex(appendSeq, filteredAppendSeq, overIndex)
-    if (
-      activeRealIndex < 0 ||
-      overRealIndex < 0 ||
-      activeRealIndex === overRealIndex
-    ) {
-      return
-    }
-
-    setAppendSeq(reorder(appendSeq, activeRealIndex, overRealIndex))
-  }
   const onDragOver = (event: DragOverEvent) => {
     const { operation } = event
     if (!isSortableOperation(operation)) return
@@ -454,180 +416,168 @@ export const RulesEditorViewer = (props: Props) => {
       event.preventDefault()
     }
   }
-  const onDragEnd = async (event: DragEndEvent) => {
+  const onDragEnd = (event: DragEndEvent) => {
     const source = event.operation.source
-    if (!isSortable(source)) return
+    if (event.canceled || !isSortable(source)) return
 
-    const { initialGroup, group } = source.sortable
+    const { initialGroup, group, initialIndex, index } = source.sortable
     if (initialGroup !== group) return
-
-    if (group === 'prepend') {
-      await onPrependDragEnd(event)
-    } else if (group === 'append') {
-      await onAppendDragEnd(event)
-    }
+    const visible = group === 'prepend' ? filteredPrependSeq : filteredAppendSeq
+    const from = visible[initialIndex]
+    const to = visible[index]
+    if (from === undefined || to === undefined) return
+    const setSequence = group === 'prepend' ? setPrependSeq : setAppendSeq
+    setSequence((list) => moveRule(list, from, to))
   }
-  const fetchContent = useCallback(async () => {
-    hasLoadedSeqConfigRef.current = false
-    const data = await readProfileFile(property)
-    const obj = parseYamlSafe(data) as ISeqProfileConfig | null | undefined
 
-    setPrevData(data)
-    setCurrData(data)
-
-    if (obj === undefined) {
-      setVisualization(false)
-      return
-    }
-
-    setPrependSeq(obj?.prepend || [])
-    setAppendSeq(obj?.append || [])
-    setDeleteSeq(obj?.delete || [])
-    hasLoadedSeqConfigRef.current = true
-  }, [property])
+  const loadSequences = useCallback((text: string) => {
+    const seq = parseRuleSequences(text)
+    setPrependSeq(seq.prepend)
+    setAppendSeq(seq.append)
+    setDeleteSeq(seq.delete)
+  }, [])
 
   const handleVisualizationToggle = () => {
-    if (visualization) {
-      setVisualization(false)
-      return
+    try {
+      if (visualization) {
+        setCurrData(
+          serializeRuleSequences(currData, {
+            prepend: prependSeq,
+            append: appendSeq,
+            delete: deleteSeq,
+          }),
+        )
+      } else {
+        loadSequences(currData)
+      }
+      setVisualization(!visualization)
+    } catch (error) {
+      showNotice.error(error)
     }
-
-    const obj = parseYamlSafe(currData) as ISeqProfileConfig | null | undefined
-    if (obj === undefined) {
-      hasLoadedSeqConfigRef.current = false
-      return
-    }
-
-    hasLoadedSeqConfigRef.current = true
-    startTransition(() => {
-      setPrependSeq(obj?.prepend ?? [])
-      setAppendSeq(obj?.append ?? [])
-      setDeleteSeq(obj?.delete ?? [])
-    })
-    setVisualization(true)
   }
 
-  // 优化：异步处理大数据yaml.dump，避免UI卡死
-  useEffect(() => {
-    if (!hasLoadedSeqConfigRef.current) {
-      return
-    }
+  const fetchProfile = useCallback(
+    async (signal: AbortSignal) => {
+      const [data, groupsData, mergeData, globalMergeData] = await Promise.all([
+        readProfileFile(profileUid),
+        groupsUid ? readProfileFile(groupsUid) : '',
+        mergeUid && mergeUid !== 'Merge' ? readProfileFile(mergeUid) : '',
+        readProfileFile('Merge'),
+      ])
+      if (signal.aborted) return
 
-    if (!(prependSeq && appendSeq && deleteSeq)) {
-      return
-    }
+      const rulesObj = parseYamlSafe(data) as { rules: [] } | null
 
-    const serialize = () => {
-      if (!hasLoadedSeqConfigRef.current) {
-        return
-      }
+      const originGroupsObj = parseYamlSafe(data) as {
+        'proxy-groups': IProxyGroupConfig[]
+      } | null
+      const originGroups = originGroupsObj?.['proxy-groups'] || []
+      const moreGroupsObj = parseYamlSafe(
+        groupsData,
+      ) as ISeqProfileConfig | null
+      const rawPrependGroups = moreGroupsObj?.['prepend']
+      const morePrependGroups = Array.isArray(rawPrependGroups)
+        ? (rawPrependGroups as IProxyGroupConfig[])
+        : []
+      const rawAppendGroups = moreGroupsObj?.['append']
+      const moreAppendGroups = Array.isArray(rawAppendGroups)
+        ? (rawAppendGroups as IProxyGroupConfig[])
+        : []
+      const rawDeleteGroups = moreGroupsObj?.['delete']
+      const moreDeleteGroups: Array<string | { name: string }> = Array.isArray(
+        rawDeleteGroups,
+      )
+        ? (rawDeleteGroups as Array<string | { name: string }>)
+        : []
+      const groups = morePrependGroups.concat(
+        originGroups.filter((group: any) => {
+          if (group.name) {
+            return !moreDeleteGroups.includes(group.name)
+          } else {
+            return !moreDeleteGroups.includes(group)
+          }
+        }),
+        moreAppendGroups,
+      )
 
-      try {
-        setCurrData(
-          yaml.dump(
-            { prepend: prependSeq, append: appendSeq, delete: deleteSeq },
-            { forceQuotes: true },
-          ),
-        )
-      } catch (error) {
-        showNotice.error(error ?? 'YAML dump error')
-      }
-    }
-    let idleId: number | undefined
-    let timeoutId: number | undefined
-    if (window.requestIdleCallback) {
-      idleId = window.requestIdleCallback(serialize)
-    } else {
-      timeoutId = window.setTimeout(serialize, 0)
-    }
-    return () => {
-      if (idleId !== undefined && window.cancelIdleCallback) {
-        window.cancelIdleCallback(idleId)
-      }
-      if (timeoutId !== undefined) {
-        clearTimeout(timeoutId)
-      }
-    }
-  }, [prependSeq, appendSeq, deleteSeq])
+      const originRuleSetObj = parseYamlSafe(data) as {
+        'rule-providers': Record<string, unknown>
+      } | null
+      const originRuleSet = originRuleSetObj?.['rule-providers'] || {}
+      const moreRuleSetObj = parseYamlSafe(mergeData) as {
+        'rule-providers': Record<string, unknown>
+      } | null
+      const moreRuleSet = moreRuleSetObj?.['rule-providers'] || {}
+      const globalRuleSetObj = parseYamlSafe(globalMergeData) as {
+        'rule-providers': Record<string, unknown>
+      } | null
+      const globalRuleSet = globalRuleSetObj?.['rule-providers'] || {}
+      const ruleSet = Object.assign(
+        {},
+        originRuleSet,
+        moreRuleSet,
+        globalRuleSet,
+      )
 
-  const fetchProfile = useCallback(async () => {
-    const data = await readProfileFile(profileUid) // 原配置文件
-    const groupsData = await readProfileFile(groupsUid) // groups配置文件
-    const mergeData = await readProfileFile(mergeUid) // merge配置文件
-    const globalMergeData = await readProfileFile('Merge') // global merge配置文件
+      const originSubRuleObj = parseYamlSafe(data) as {
+        'sub-rules': Record<string, unknown>
+      } | null
+      const originSubRule = originSubRuleObj?.['sub-rules'] || {}
+      const moreSubRuleObj = parseYamlSafe(mergeData) as {
+        'sub-rules': Record<string, unknown>
+      } | null
+      const moreSubRule = moreSubRuleObj?.['sub-rules'] || {}
+      const globalSubRuleObj = parseYamlSafe(globalMergeData) as {
+        'sub-rules': Record<string, unknown>
+      } | null
+      const globalSubRule = globalSubRuleObj?.['sub-rules'] || {}
+      const subRule = Object.assign(
+        {},
+        originSubRule,
+        moreSubRule,
+        globalSubRule,
+      )
+      setProxyPolicyList(
+        builtinProxyPolicies.concat(groups.map((group: any) => group.name)),
+      )
+      setRuleSetList(Object.keys(ruleSet))
+      setSubRuleList(Object.keys(subRule))
+      setRuleList(rulesObj?.rules || [])
+    },
+    [groupsUid, mergeUid, profileUid],
+  )
 
-    const rulesObj = parseYamlSafe(data) as { rules: [] } | null
-
-    const originGroupsObj = parseYamlSafe(data) as {
-      'proxy-groups': IProxyGroupConfig[]
-    } | null
-    const originGroups = originGroupsObj?.['proxy-groups'] || []
-    const moreGroupsObj = parseYamlSafe(groupsData) as ISeqProfileConfig | null
-    const rawPrependGroups = moreGroupsObj?.['prepend']
-    const morePrependGroups = Array.isArray(rawPrependGroups)
-      ? (rawPrependGroups as IProxyGroupConfig[])
-      : []
-    const rawAppendGroups = moreGroupsObj?.['append']
-    const moreAppendGroups = Array.isArray(rawAppendGroups)
-      ? (rawAppendGroups as IProxyGroupConfig[])
-      : []
-    const rawDeleteGroups = moreGroupsObj?.['delete']
-    const moreDeleteGroups: Array<string | { name: string }> = Array.isArray(
-      rawDeleteGroups,
-    )
-      ? (rawDeleteGroups as Array<string | { name: string }>)
-      : []
-    const groups = morePrependGroups.concat(
-      originGroups.filter((group: any) => {
-        if (group.name) {
-          return !moreDeleteGroups.includes(group.name)
-        } else {
-          return !moreDeleteGroups.includes(group)
+  const reload = useCallback(() => {
+    loadController.current?.abort()
+    const controller = new AbortController()
+    loadController.current = controller
+    setReady(false)
+    setLoadFailed(false)
+    Promise.all([readProfileFile(property), fetchProfile(controller.signal)])
+      .then(([data]) => {
+        if (controller.signal.aborted) return
+        setPrevData(data)
+        setCurrData(data)
+        try {
+          loadSequences(data)
+          setVisualization(true)
+        } catch (error) {
+          setVisualization(false)
+          showNotice.error(error)
         }
-      }),
-      moreAppendGroups,
-    )
-
-    const originRuleSetObj = parseYamlSafe(data) as {
-      'rule-providers': Record<string, unknown>
-    } | null
-    const originRuleSet = originRuleSetObj?.['rule-providers'] || {}
-    const moreRuleSetObj = parseYamlSafe(mergeData) as {
-      'rule-providers': Record<string, unknown>
-    } | null
-    const moreRuleSet = moreRuleSetObj?.['rule-providers'] || {}
-    const globalRuleSetObj = parseYamlSafe(globalMergeData) as {
-      'rule-providers': Record<string, unknown>
-    } | null
-    const globalRuleSet = globalRuleSetObj?.['rule-providers'] || {}
-    const ruleSet = Object.assign({}, originRuleSet, moreRuleSet, globalRuleSet)
-
-    const originSubRuleObj = parseYamlSafe(data) as {
-      'sub-rules': Record<string, unknown>
-    } | null
-    const originSubRule = originSubRuleObj?.['sub-rules'] || {}
-    const moreSubRuleObj = parseYamlSafe(mergeData) as {
-      'sub-rules': Record<string, unknown>
-    } | null
-    const moreSubRule = moreSubRuleObj?.['sub-rules'] || {}
-    const globalSubRuleObj = parseYamlSafe(globalMergeData) as {
-      'sub-rules': Record<string, unknown>
-    } | null
-    const globalSubRule = globalSubRuleObj?.['sub-rules'] || {}
-    const subRule = Object.assign({}, originSubRule, moreSubRule, globalSubRule)
-    setProxyPolicyList(
-      builtinProxyPolicies.concat(groups.map((group: any) => group.name)),
-    )
-    setRuleSetList(Object.keys(ruleSet))
-    setSubRuleList(Object.keys(subRule))
-    setRuleList(rulesObj?.rules || [])
-  }, [groupsUid, mergeUid, profileUid])
+        setReady(true)
+      })
+      .catch((error) => {
+        if (controller.signal.aborted) return
+        setLoadFailed(true)
+        showNotice.error(error)
+      })
+  }, [property, fetchProfile, loadSequences])
 
   useEffect(() => {
-    if (!open) return
-    fetchContent()
-    fetchProfile()
-  }, [fetchContent, fetchProfile, open])
+    if (open) reload()
+    return () => loadController.current?.abort()
+  }, [open, reload])
 
   useEffect(() => {
     return () => {
@@ -653,36 +603,40 @@ export const RulesEditorViewer = (props: Props) => {
   }
 
   const handleSave = useLockFn(async () => {
+    if (!ready || saving) return
+    setSaving(true)
     try {
-      if (!(await saveProfileFile(property, currData))) {
-        await fetchContent()
-        onClose()
-        return
-      }
+      const next = await saveRuleEdits(
+        property,
+        prevData,
+        currData,
+        visualization
+          ? { prepend: prependSeq, append: appendSeq, delete: deleteSeq }
+          : undefined,
+      )
+      setPrevData(next)
+      setCurrData(next)
       showNotice.success('shared.feedback.notifications.saved')
-      onSave?.(prevData, currData)
-      onClose()
+      onSave?.(prevData, next)
+      if (!inline) onClose?.()
     } catch (err: any) {
       showNotice.error(err)
+    } finally {
+      setSaving(false)
     }
   })
 
-  return (
-    <Dialog
-      open={open}
-      onClose={onClose}
-      maxWidth="xl"
-      fullWidth
-      disableEnforceFocus={!visualization}
-    >
+  const content = (
+    <>
       <DialogTitle>
         {
           <Box sx={{ display: 'flex', justifyContent: 'space-between' }}>
-            {t('rules.modals.editor.title')}
+            {inline ? null : t('rules.modals.editor.title')}
             <Box>
               <Button
                 variant="contained"
                 size="small"
+                disabled={!ready || saving}
                 onClick={handleVisualizationToggle}
               >
                 {visualization
@@ -695,9 +649,28 @@ export const RulesEditorViewer = (props: Props) => {
       </DialogTitle>
 
       <DialogContent
-        sx={{ display: 'flex', width: 'auto', height: 'calc(100vh - 185px)' }}
+        inert={saving}
+        sx={{
+          display: 'flex',
+          width: 'auto',
+          height: inline ? undefined : 'calc(100vh - 185px)',
+          minHeight: 0,
+        }}
       >
-        {visualization ? (
+        {!ready ? (
+          <Box>
+            {loadFailed ? (
+              <Alert
+                severity="error"
+                action={<Button onClick={reload}>重试</Button>}
+              >
+                读取订阅规则失败
+              </Alert>
+            ) : (
+              t('shared.statuses.loading')
+            )}
+          </Box>
+        ) : visualization ? (
           <>
             <List
               sx={{
@@ -905,14 +878,74 @@ export const RulesEditorViewer = (props: Props) => {
       </DialogContent>
 
       <DialogActions>
-        <Button onClick={onClose} variant="outlined">
-          {t('shared.actions.cancel')}
+        <Button
+          disabled={saving}
+          onClick={inline ? reload : onClose}
+          variant="outlined"
+        >
+          {inline ? '重新载入' : t('shared.actions.cancel')}
         </Button>
 
-        <Button onClick={handleSave} variant="contained">
+        <Button
+          onClick={handleSave}
+          disabled={!ready || saving}
+          variant="contained"
+        >
           {t('shared.actions.save')}
         </Button>
       </DialogActions>
+      {edit && (
+        <Dialog open onClose={() => setEdit(null)} fullWidth>
+          <DialogTitle>编辑规则</DialogTitle>
+          <DialogContent>
+            <TextField
+              autoFocus
+              fullWidth
+              margin="dense"
+              label="Clash 规则"
+              value={edit.raw}
+              onChange={(e) => setEdit({ ...edit, raw: e.target.value })}
+            />
+          </DialogContent>
+          <DialogActions>
+            <Button onClick={() => setEdit(null)}>
+              {t('shared.actions.cancel')}
+            </Button>
+            <Button
+              onClick={() => {
+                try {
+                  if (edit.section === 'prepend')
+                    setPrependSeq(replaceRule(prependSeq, edit.index, edit.raw))
+                  else
+                    setAppendSeq(replaceRule(appendSeq, edit.index, edit.raw))
+                  setEdit(null)
+                } catch (error) {
+                  showNotice.error(error)
+                }
+              }}
+            >
+              确定
+            </Button>
+          </DialogActions>
+        </Dialog>
+      )}
+    </>
+  )
+  return inline ? (
+    <Box
+      sx={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}
+    >
+      {content}
+    </Box>
+  ) : (
+    <Dialog
+      open={open}
+      onClose={saving ? undefined : onClose}
+      maxWidth="xl"
+      fullWidth
+      disableEnforceFocus={!visualization}
+    >
+      {content}
     </Dialog>
   )
 }

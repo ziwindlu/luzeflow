@@ -12,7 +12,7 @@
 - 无遥测、无账号
 - `PRIVACY.md` 与产品行为一致
 - 许可证 GPL-3.0-only
-- 参考 Clash Verge Rev 只读，GUI 代码不 copy-paste 上游源码
+- 桌面 fork 保留 Clash Verge Rev 的提交来源、作者与 GPL 许可证，`third_party/` 仅存只读参考
 - 用户可见文案无 mihomo；关于页展示 Clash Meta sidecar 版本与许可证
 
 ## 本需求不做

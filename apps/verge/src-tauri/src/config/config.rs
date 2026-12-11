@@ -240,6 +240,7 @@ impl Config {
                 dns_override: Some(dns_override),
                 exists_keys,
                 chain_logs: logs,
+                original_chain_dialers: Default::default(),
             }
         });
 

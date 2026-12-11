@@ -1479,6 +1479,13 @@ async fn wait_for_service_ipc() -> Result<()> {
     }
 }
 
+pub(crate) fn ensure_compatible_service() -> Result<()> {
+    if cfg!(target_os = "macos") && crate::utils::dirs::APP_ID != clash_verge_service_ipc::MACOS_APP_BUNDLE_ID {
+        anyhow::bail!("此预览版使用普通用户模式的 Clash Meta 内核。特权内核服务需要匹配 Luzeflow 的应用签名。");
+    }
+    Ok(())
+}
+
 impl ServiceManager {
     pub const fn config() -> clash_verge_service_ipc::IpcConfig {
         clash_verge_service_ipc::IpcConfig {
@@ -1509,7 +1516,7 @@ impl ServiceManager {
     }
 
     pub async fn detect_startup_status(&self) {
-        if cfg!(feature = "dev-sidecar") {
+        if cfg!(feature = "dev-sidecar") || ensure_compatible_service().is_err() {
             RUN_STATE.accept_sidecar();
             return;
         }

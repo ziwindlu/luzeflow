@@ -73,7 +73,7 @@ Clash Meta GUI базируется на <a href="https://github.com/tauri-apps/
 ## Фичи
 
 - Основан на произвоительном Rust и фреймворке Tauri 2
-- Имеет встроенное ядро [Clash.Meta(mihomo)](https://github.com/MetaCubeX/mihomo) и поддерживает переключение на ядро версии `Alpha`.
+- Включает стабильную версию ядра [Clash Meta](https://wiki.metacubex.one/).
 - Чистый и эстетичный пользовательский интерфейс, поддержка настраиваемых цветов темы, значков прокси-группы/системного трея и `CSS Injection`。
 - Управление и расширение конфигурационными файлами (Merge и Script), подсказки по синтаксису конфигурационных файлов.
 - Режим системного прокси и защита, `TUN (Tunneled Network Interface)` режим.
@@ -111,7 +111,7 @@ Clash Verge rev был основан на этих проектах или вд
 - [zzzgydi/clash-verge](https://github.com/zzzgydi/clash-verge): Графический интерфейс Clash на основе tauri. Поддерживает Windows, macOS и Linux.
 - [tauri-apps/tauri](https://github.com/tauri-apps/tauri): Создавайте более компактные, быстрые и безопасные настольные приложения с веб-интерфейсом.
 - [Dreamacro/clash](https://github.com/Dreamacro/clash): Правило-ориентированный туннель на Go.
-- [MetaCubeX/mihomo](https://github.com/MetaCubeX/mihomo): Правило-ориентированный туннель на Go.
+- [Clash Meta](https://wiki.metacubex.one/): Правило-ориентированный туннель на Go.
 - [Fndroid/clash_for_windows_pkg](https://github.com/Fndroid/clash_for_windows_pkg): Графический интерфейс пользователя для Windows/macOS на основе Clash.
 - [vitejs/vite](https://github.com/vitejs/vite): Инструменты нового поколения для фронтенда. Они быстрые!
 

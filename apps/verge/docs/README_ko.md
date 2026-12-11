@@ -77,7 +77,7 @@ Windows (x64/x86), Linux (x64/arm64), macOS 10.15+ (Intel/Apple)을 지원합니
 ## 기능
 
 - 고성능 Rust와 Tauri 2 프레임워크 기반 데스크톱 앱
-- 내장 [Clash.Meta (mihomo)](https://github.com/MetaCubeX/mihomo) 코어, `Alpha` 채널 전환 지원
+- 안정 버전의 [Clash Meta](https://wiki.metacubex.one/) 코어를 포함합니다.
 - 테마 색상, 프록시 그룹/트레이 아이콘, `CSS Injection` 등 세련된 UI 커스터마이징
 - 프로필 관리(병합 및 스크립트 보조), 구성 문법 힌트 제공
 - 시스템 프록시 제어, 가드 모드, `TUN`(가상 네트워크 어댑터) 지원
@@ -115,7 +115,7 @@ Clash Verge Rev는 다음 프로젝트에 기반하거나 영향을 받았습니
 - [zzzgydi/clash-verge](https://github.com/zzzgydi/clash-verge): Windows / macOS / Linux용 Tauri 기반 Clash GUI
 - [tauri-apps/tauri](https://github.com/tauri-apps/tauri): 웹 프론트엔드로 더 작고 빠르고 안전한 데스크톱 앱을 빌드
 - [Dreamacro/clash](https://github.com/Dreamacro/clash): Go로 작성된 규칙 기반 터널
-- [MetaCubeX/mihomo](https://github.com/MetaCubeX/mihomo): Go로 작성된 규칙 기반 터널
+- [Clash Meta](https://wiki.metacubex.one/): Go로 작성된 규칙 기반 터널
 - [Fndroid/clash_for_windows_pkg](https://github.com/Fndroid/clash_for_windows_pkg): Windows / macOS용 Clash GUI
 - [vitejs/vite](https://github.com/vitejs/vite): 차세대 프론트엔드 툴링, 매우 빠른 DX
 

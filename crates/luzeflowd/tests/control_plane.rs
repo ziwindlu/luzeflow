@@ -281,10 +281,15 @@ async fn inspect_and_gateway_persist_spec_overlay_keys() {
         )
         .await;
     assert_eq!(status, reqwest::StatusCode::SERVICE_UNAVAILABLE);
-    let (status, _) = server.put_json("/gateway", json!({
-        "enabled": false, "interfaceName": "en9", "subnet": "192.168.55.0/24",
-        "vlanId": 55, "egress": "tailscale", "dnsServer": "9.9.9.9",
-    })).await;
+    let (status, _) = server
+        .put_json(
+            "/gateway",
+            json!({
+                "enabled": false, "interfaceName": "en9", "subnet": "192.168.55.0/24",
+                "vlanId": 55, "egress": "tailscale", "dnsServer": "9.9.9.9",
+            }),
+        )
+        .await;
     assert_eq!(status, reqwest::StatusCode::OK);
 
     let overlay =

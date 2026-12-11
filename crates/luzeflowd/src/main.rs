@@ -31,8 +31,8 @@ fn main() -> ExitCode {
 #[tokio::main]
 async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args_os().skip(1);
-    let (Some(directory), Some(kernel), None) = (args.next(), args.next(), args.next()) else {
-        return Err("用法：luzeflowd <数据目录> <Clash Meta 内核路径>".into());
+    let (Some(first), Some(second), None) = (args.next(), args.next(), args.next()) else {
+        return Err("用法：luzeflowd <数据目录> <Clash Meta 内核路径> 或 luzeflowd --gateway-only <数据目录>".into());
     };
     let mut token = String::new();
     io::stdin().read_line(&mut token)?;
@@ -46,12 +46,17 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         let _ = parent_closed.send(());
     });
 
-    let plane = ControlPlane::bind_workbench(
-        ControlPlaneConfig::new(PathBuf::from(directory)),
-        PathBuf::from(kernel),
-        token.trim().to_owned(),
-    )
-    .await
+    let token = token.trim().to_owned();
+    let plane = if first == "--gateway-only" {
+        ControlPlane::bind_gateway(ControlPlaneConfig::new(PathBuf::from(second)), token).await
+    } else {
+        ControlPlane::bind_workbench(
+            ControlPlaneConfig::new(PathBuf::from(first)),
+            PathBuf::from(second),
+            token,
+        )
+        .await
+    }
     .map_err(|error| match error {
         ControlPlaneError::PortInUse => "本地控制面端口 9780 已被占用".to_owned(),
         other => other.to_string(),
@@ -62,6 +67,10 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     output.flush()?;
     drop(output);
 
-    plane.serve_until(async { let _ = shutdown.await; }).await?;
+    plane
+        .serve_until(async {
+            let _ = shutdown.await;
+        })
+        .await?;
     Ok(())
 }

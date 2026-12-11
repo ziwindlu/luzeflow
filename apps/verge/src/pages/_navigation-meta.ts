@@ -13,6 +13,26 @@ export const navigationItems = {
     path: '/connections',
   },
   rules: { label: 'layout.components.navigation.tabs.rules', path: '/rules' },
+  routes: {
+    label: 'layout.components.navigation.tabs.routes',
+    path: '/routes',
+  },
+  tailscale: {
+    label: 'layout.components.navigation.tabs.tailscale',
+    path: '/tailscale',
+  },
+  chains: {
+    label: 'layout.components.navigation.tabs.chains',
+    path: '/proxy-chains',
+  },
+  customRules: {
+    label: 'layout.components.navigation.tabs.customRules',
+    path: '/custom-rules',
+  },
+  gateway: {
+    label: 'layout.components.navigation.tabs.gateway',
+    path: '/gateway',
+  },
   logs: { label: 'layout.components.navigation.tabs.logs', path: '/logs' },
   unlock: {
     label: 'layout.components.navigation.tabs.unlock',

@@ -123,6 +123,12 @@ mod app_init {
             tauri_plugin_clash_verge_sysinfo::commands::export_diagnostic_info,
             cmd::probe_listener,
             cmd::save_proxy_ports,
+            cmd::luzeflow_routes::luzeflow_list_routes,
+            cmd::luzeflow_routes::luzeflow_add_ipv4_route,
+            cmd::luzeflow_routes::luzeflow_delete_ipv4_route,
+            cmd::luzeflow_network::luzeflow_tailscale_status,
+            cmd::luzeflow_network::luzeflow_tailscale_set_exit,
+            cmd::luzeflow_network::luzeflow_gateway,
             cmd::get_sys_proxy,
             cmd::get_auto_proxy,
             cmd::get_embedded_server_port,
@@ -256,6 +262,7 @@ pub fn run() -> std::process::ExitCode {
 
     let builder = app_init::setup_plugins(tauri::Builder::default())
         .setup(|app| {
+            app.manage(cmd::luzeflow_network::GatewaySession::new(app.path().app_data_dir()?)?);
             // Logger may not be ready yet, so mirror setup panics to stderr.
             fn log_setup_panic(stage: &str, panic: Box<dyn std::any::Any + Send>) {
                 let msg = panic
@@ -343,7 +350,7 @@ pub fn run() -> std::process::ExitCode {
 
             #[cfg(target_os = "macos")]
             if let Some(window) = _app_handle.get_webview_window("main") {
-                let _ = window.set_title("Clash Verge");
+                let _ = window.set_title("Luzeflow");
             }
         }
 
@@ -457,6 +464,11 @@ pub fn run() -> std::process::ExitCode {
             });
         }
         tauri::RunEvent::Exit => AsyncHandler::block_on(async {
+            if let Some(session) = APP_HANDLE.get().and_then(|app| app.try_state::<cmd::luzeflow_network::GatewaySession>())
+                && let Err(error) = session.shutdown().await
+            {
+                logging!(error, Type::System, "个人网关退出回收失败：{error}");
+            }
             // Windows session ending currently reaches Tao as WM_ENDSESSION and
             // destroys the loop without a preventable ExitRequested event.
             if !handle::Handle::global().is_exiting() {

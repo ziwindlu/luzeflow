@@ -107,7 +107,8 @@ export async function applyNetworkSwitch(
         return null;
       }
       return (
-        status?.message || `${name}尚未确认${operation.enabled ? "开启" : "关闭"}。`
+        status?.message ||
+        `${name}尚未确认${operation.enabled ? "开启" : "关闭"}。`
       );
     },
   });

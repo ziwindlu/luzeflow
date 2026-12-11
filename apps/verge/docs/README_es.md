@@ -77,7 +77,7 @@ Consulta la [documentación del proyecto](https://clash-verge-rev.github.io/) pa
 ## Funciones
 
 - Basado en Rust de alto rendimiento y en el framework Tauri 2
-- Incluye el núcleo integrado [Clash.Meta (mihomo)](https://github.com/MetaCubeX/mihomo) y permite cambiar al canal `Alpha`
+- Incluye la versión estable del núcleo [Clash Meta](https://wiki.metacubex.one/).
 - Interfaz limpia y elegante con controles de color de tema, iconos de grupos proxy/bandeja y `CSS Injection`
 - Gestión avanzada de perfiles (herramientas Merge y Script) con sugerencias de sintaxis para configuraciones
 - Control del proxy del sistema, modo guardián y soporte para `TUN` (adaptador de red virtual)
@@ -115,7 +115,7 @@ Clash Verge Rev se basa en, o se inspira en, los siguientes proyectos:
 - [zzzgydi/clash-verge](https://github.com/zzzgydi/clash-verge): Interfaz gráfica para Clash basada en Tauri. Compatible con Windows, macOS y Linux.
 - [tauri-apps/tauri](https://github.com/tauri-apps/tauri): Construye aplicaciones de escritorio más pequeñas, rápidas y seguras con un frontend web.
 - [Dreamacro/clash](https://github.com/Dreamacro/clash): Túnel basado en reglas escrito en Go.
-- [MetaCubeX/mihomo](https://github.com/MetaCubeX/mihomo): Túnel basado en reglas escrito en Go.
+- [Clash Meta](https://wiki.metacubex.one/): Túnel basado en reglas escrito en Go.
 - [Fndroid/clash_for_windows_pkg](https://github.com/Fndroid/clash_for_windows_pkg): Interfaz de Clash para Windows y macOS.
 - [vitejs/vite](https://github.com/vitejs/vite): Herramientas de frontend de nueva generación con una experiencia rapidísima.
 

@@ -14,7 +14,11 @@
 
 OpenAPI 骨架可在实现控制面时扩展字段，但不得删减 PRD 已要求的资源，不得把监听地址改成非 loopback。
 
-## 系统上下文
+## 桌面 fork
+
+`apps/verge` 管理订阅、策略组、自定义规则与 Clash Meta 内核。系统路由表和 Tailscale 通过本地 Tauri 命令访问 macOS 和已安装的客户端；网关通过专用进程访问 `/gateway`。下方控制面与 overlay 图描述 `apps/desktop` 原工作台和 CLI、MCP 里程碑。
+
+## 原工作台系统上下文
 
 ```
 用户 / Agent
@@ -174,3 +178,5 @@ GUI 展示 `message`。
 | P18 | [P18-dns.md](P18-dns.md) |
 | P19 | [P19-gateway-vlan.md](P19-gateway-vlan.md) |
 | P20 | [P20-gateway-tailscale.md](P20-gateway-tailscale.md) |
+| P21 | [P21-system-routes.md](P21-system-routes.md) |
+| P22 | [P22-proxy-chains.md](P22-proxy-chains.md) |

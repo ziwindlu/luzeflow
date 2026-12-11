@@ -23,7 +23,7 @@ import {
 import { useTranslation } from 'react-i18next'
 
 import { useProxiesData } from '@/providers/app-data-context'
-import { updateProxyChainConfigInRuntime } from '@/services/cmds'
+import { showNotice } from '@/services/notice-service'
 import {
   isInteractableMember,
   type ProxyGroupView,
@@ -33,7 +33,11 @@ import {
 import { ScrollTopButton } from '../layout/scroll-top-button'
 
 import { ProxyChain } from './proxy-chain'
-import { type ProxyChainItem, rebindProxyChainItems } from './proxy-chain-model'
+import {
+  clearProxyChain,
+  type ProxyChainItem,
+  rebindProxyChainItems,
+} from './proxy-chain-model'
 import { ProxyRender } from './proxy-render'
 import type { HeadState } from './use-head-state'
 import {
@@ -327,7 +331,13 @@ export function ProxyGroupsChain(props: ProxyGroupsChainProps) {
     try {
       const saved = localStorage.getItem('proxy-chain-items')
       if (saved) {
-        return JSON.parse(saved)
+        const items: unknown = JSON.parse(saved)
+        if (Array.isArray(items)) {
+          return items.filter(
+            (item) =>
+              typeof item?.id === 'string' && typeof item.name === 'string',
+          )
+        }
       }
     } catch {
       // ignore
@@ -359,21 +369,23 @@ export function ProxyGroupsChain(props: ProxyGroupsChainProps) {
   )
 
   useEffect(() => {
-    if (currentProxyChain.length > 0) {
-      const persistedChain = currentProxyChain.map(
-        ({ id, name, type, delay }) => ({
+    if (proxyChain.length > 0) {
+      const persistedChain = proxyChain.map(
+        ({ id, name, type, delay, source }) => ({
           id,
           name,
           type,
           delay,
+          source,
         }),
       )
       localStorage.setItem('proxy-chain-items', JSON.stringify(persistedChain))
     } else {
       localStorage.removeItem('proxy-chain-items')
     }
-  }, [currentProxyChain])
+  }, [proxyChain])
 
+  const [busy, setBusy] = useState(false)
   const [ruleMenuAnchor, setRuleMenuAnchor] = useState<null | HTMLElement>(null)
   const [duplicateWarning, setDuplicateWarning] = useState<{
     open: boolean
@@ -399,16 +411,18 @@ export function ProxyGroupsChain(props: ProxyGroupsChainProps) {
     setRuleMenuAnchor(null)
   }
 
-  const handleGroupSelect = (groupName: string) => {
-    onGroupSelect(groupName)
+  const handleGroupSelect = async (groupName: string) => {
     handleGroupMenuClose()
-
-    if (mode === 'rule') {
-      updateProxyChainConfigInRuntime(null)
-      localStorage.removeItem('proxy-chain-group')
-      localStorage.removeItem('proxy-chain-exit-node')
-      localStorage.removeItem('proxy-chain-items')
+    if (busy || groupName === activeSelectedGroup) return
+    setBusy(true)
+    try {
+      if (localStorage.getItem('proxy-chain-exit-node')) await clearProxyChain()
       setProxyChain([])
+      onGroupSelect(groupName)
+    } catch (error) {
+      showNotice.error(error)
+    } finally {
+      setBusy(false)
     }
   }
 
@@ -418,18 +432,14 @@ export function ProxyGroupsChain(props: ProxyGroupsChainProps) {
 
   const handleChangeProxy = useCallback(
     (_group: ProxyGroupView, member: ResolvedProxyMember) => {
-      if (!isInteractableMember(member) || member.kind !== 'node') return
+      if (busy || !isInteractableMember(member) || member.kind !== 'node')
+        return
       const { node } = member
       setProxyChain((prev) => {
         const current = proxyView
           ? rebindProxyChainItems(prev, candidateNodes, proxyView)
           : prev
-        if (
-          current.some(
-            (item) =>
-              item.recordId !== undefined && item.recordId === node.recordId,
-          )
-        ) {
+        if (current.some((item) => item.name === node.name)) {
           const warningMessage = t('proxies.page.chain.duplicateNode')
           setDuplicateWarning({
             open: true,
@@ -456,7 +466,7 @@ export function ProxyGroupsChain(props: ProxyGroupsChainProps) {
         return [...current, chainItem]
       })
     },
-    [candidateNodes, proxyView, t],
+    [busy, candidateNodes, proxyView, t],
   )
 
   // Render virtual list for chain mode
@@ -493,7 +503,7 @@ export function ProxyGroupsChain(props: ProxyGroupsChainProps) {
               title={t('proxies.page.rules.title')}
               selectLabel={t('proxies.page.rules.select')}
               currentGroup={currentGroup}
-              canSelectGroup={availableGroups.length > 0}
+              canSelectGroup={!busy && availableGroups.length > 0}
               onMenuOpen={handleGroupMenuOpen}
             />
           )}
@@ -511,6 +521,8 @@ export function ProxyGroupsChain(props: ProxyGroupsChainProps) {
             chainConfigData={chainConfigData}
             mode={mode}
             selectedGroup={activeSelectedGroup}
+            busy={busy}
+            setBusy={setBusy}
           />
         </Box>
       </Box>

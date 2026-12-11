@@ -30,7 +30,8 @@ export function NetworkSwitch({
   const { field, name } = NETWORK_SWITCHES[action];
   const status = snapshot?.[field];
   const state = status?.state;
-  const needsKernel = state === "off" && !(snapshot?.profile && snapshot.running);
+  const needsKernel =
+    state === "off" && !(snapshot?.profile && snapshot.running);
   const recovering = state === "recoveryRequired";
   const heading = `${field}-heading`;
   const detail = `${field}-status`;
@@ -46,14 +47,22 @@ export function NetworkSwitch({
           aria-checked={state === "on"}
           aria-labelledby={heading}
           aria-describedby={detail}
-          disabled={!available || pending || !state || needsKernel || recovering}
+          disabled={
+            !available || pending || !state || needsKernel || recovering
+          }
           onClick={() => void submit({ action, enabled: state === "off" })}
         />
       </div>
       <div id={detail} role="status">
         <Badge
           text={pending ? "处理中…" : state ? stateLabels[state] : "状态待确认"}
-          tone={recovering ? "warn" : !pending && state === "on" ? "good" : "neutral"}
+          tone={
+            recovering
+              ? "warn"
+              : !pending && state === "on"
+                ? "good"
+                : "neutral"
+          }
         />
         {status?.message && <p>{redactUrls(status.message)}</p>}
         {recovering && !status?.message && <p>上次操作的网络设置仍需核对。</p>}

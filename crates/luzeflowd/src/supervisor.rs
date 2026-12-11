@@ -8,7 +8,9 @@ use std::time::{Duration, Instant};
 pub fn run(args: impl Iterator<Item = OsString>) -> io::Result<ExitStatus> {
     let args: Vec<_> = args.collect();
     if args.len() != 5 || args[1] != "-d" || args[3] != "-f" || unsafe { libc::geteuid() } == 0 {
-        return Err(io::Error::other("内核需要以普通用户身份启动，并使用工作台提供的配置。"));
+        return Err(io::Error::other(
+            "内核需要以普通用户身份启动，并使用工作台提供的配置。",
+        ));
     }
     let mut command = Command::new(&args[0]);
     command.args(&args[1..]).env_clear().stdin(Stdio::null());
@@ -17,13 +19,19 @@ pub fn run(args: impl Iterator<Item = OsString>) -> io::Result<ExitStatus> {
 }
 
 fn supervise(mut child: Child, lifeline: RawFd) -> io::Result<ExitStatus> {
-    let mut descriptor = libc::pollfd { fd: lifeline, events: libc::POLLIN, revents: 0 };
+    let mut descriptor = libc::pollfd {
+        fd: lifeline,
+        events: libc::POLLIN,
+        revents: 0,
+    };
     loop {
         if let Some(status) = child.try_wait()? {
             return Ok(status);
         }
         let ready = unsafe { libc::poll(&mut descriptor, 1, 150) };
-        if ready > 0 || (ready < 0 && io::Error::last_os_error().kind() != io::ErrorKind::Interrupted) {
+        if ready > 0
+            || (ready < 0 && io::Error::last_os_error().kind() != io::ErrorKind::Interrupted)
+        {
             break;
         }
     }

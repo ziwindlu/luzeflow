@@ -45,7 +45,9 @@ impl Link {
     }
 
     pub fn is_vlan(&self, parent: &str, tag: u16) -> bool {
-        self.vlan.as_ref().is_some_and(|(value, name)| *value == tag && name == parent)
+        self.vlan
+            .as_ref()
+            .is_some_and(|(value, name)| *value == tag && name == parent)
     }
 
     pub fn unconfigured_vlan(&self) -> bool {
@@ -70,41 +72,58 @@ impl Inventory {
     fn parse(interfaces: &str, ports: &str) -> Self {
         let links = parse_links(interfaces);
         let ethernet = ethernet_ports(ports);
-        let interfaces = links.iter().filter_map(|(name, link)| {
-            if link.member_of_bridge || link.mac().is_none() {
-                return None;
-            }
-            let label = ethernet.get(name).cloned().or_else(|| {
-                link.vlan.as_ref().filter(|(_, parent)| ethernet.contains_key(parent))
-                    .map(|(tag, parent)| format!("VLAN {tag} · {parent}"))
-            })?;
-            Some(Interface {
-                name: name.clone(),
-                label,
-                dedicated: link.addresses.iter().all(|(ip, _)| ip.is_link_local()),
-                supports_vlan: ethernet.contains_key(name),
+        let interfaces = links
+            .iter()
+            .filter_map(|(name, link)| {
+                if link.member_of_bridge || link.mac().is_none() {
+                    return None;
+                }
+                let label = ethernet.get(name).cloned().or_else(|| {
+                    link.vlan
+                        .as_ref()
+                        .filter(|(_, parent)| ethernet.contains_key(parent))
+                        .map(|(tag, parent)| format!("VLAN {tag} · {parent}"))
+                })?;
+                Some(Interface {
+                    name: name.clone(),
+                    label,
+                    dedicated: link.addresses.iter().all(|(ip, _)| ip.is_link_local()),
+                    supports_vlan: ethernet.contains_key(name),
+                })
             })
-        }).collect();
+            .collect();
         Self { links, interfaces }
     }
 
     pub fn preflight(&self, settings: &Settings) -> Result<(), String> {
-        let candidate = self.interfaces.iter().find(|candidate| candidate.name == settings.interface_name);
+        let candidate = self
+            .interfaces
+            .iter()
+            .find(|candidate| candidate.name == settings.interface_name);
         let available = match settings.vlan_id {
             Some(_) => candidate.is_some_and(|candidate| candidate.supports_vlan),
             None => candidate.is_some_and(|candidate| candidate.dedicated),
         };
         if !available {
-            return Err("所选网卡不可作为入口。请选择未配置 IPv4 的独立以太网网卡，或选择以太网创建 VLAN。".into());
+            return Err(
+                "所选网卡不可作为入口。请选择未配置 IPv4 的独立以太网网卡，或选择以太网创建 VLAN。"
+                    .into(),
+            );
         }
-        if self.links.values().any(|link| link.addresses.iter().any(|(address, netmask)| {
-            let shared_mask = netmask & 0xffff_ff00;
-            u32::from(*address) & shared_mask == u32::from(GATEWAY_IP) & shared_mask
-        })) {
+        if self.links.values().any(|link| {
+            link.addresses.iter().any(|(address, netmask)| {
+                let shared_mask = netmask & 0xffff_ff00;
+                u32::from(*address) & shared_mask == u32::from(GATEWAY_IP) & shared_mask
+            })
+        }) {
             return Err("这台 Mac 已有与 192.168.55.0/24 重叠的 IPv4 网络。".into());
         }
         if let Some(tag) = settings.vlan_id {
-            if self.links.values().any(|link| link.is_vlan(&settings.interface_name, tag)) {
+            if self
+                .links
+                .values()
+                .any(|link| link.is_vlan(&settings.interface_name, tag))
+            {
                 return Err("所选以太网上已有这个 VLAN。可以选择该现有网卡。".into());
             }
         }
@@ -129,8 +148,11 @@ pub(super) fn parse_links(text: &str) -> BTreeMap<String, Link> {
             let Some(name) = fields.next().and_then(|field| field.strip_suffix(':')) else {
                 continue;
             };
-            let flags = fields.next().and_then(|field| field.split_once('<'))
-                .and_then(|(_, tail)| tail.strip_suffix('>')).unwrap_or_default();
+            let flags = fields
+                .next()
+                .and_then(|field| field.split_once('<'))
+                .and_then(|(_, tail)| tail.strip_suffix('>'))
+                .unwrap_or_default();
             let link = links.entry(name.into()).or_default();
             link.up = flags.split(',').any(|flag| flag == "UP");
             current = Some(name.into());
@@ -145,7 +167,10 @@ pub(super) fn parse_links(text: &str) -> BTreeMap<String, Link> {
                     let Some(mask) = fields.skip_while(|field| *field != "netmask").nth(1) else {
                         continue;
                     };
-                    if let (Ok(address), Ok(netmask)) = (ip.parse(), u32::from_str_radix(mask.trim_start_matches("0x"), 16)) {
+                    if let (Ok(address), Ok(netmask)) = (
+                        ip.parse(),
+                        u32::from_str_radix(mask.trim_start_matches("0x"), 16),
+                    ) {
                         link.addresses.push((address, netmask));
                     }
                 }
@@ -204,12 +229,34 @@ pub(super) async fn route(address: &str) -> Result<Route, String> {
 }
 
 fn parse_route(output: &str) -> Result<Route, String> {
-    let field = |label: &str| output.lines().find_map(|line| line.trim().strip_prefix(label).map(str::trim));
-    let interface = field("interface:").filter(|name| ["en", "utun", "vlan", "bridge", "ppp"].iter().any(|prefix| numbered_interface(name, prefix)))
+    let field = |label: &str| {
+        output
+            .lines()
+            .find_map(|line| line.trim().strip_prefix(label).map(str::trim))
+    };
+    let interface = field("interface:")
+        .filter(|name| {
+            ["en", "utun", "vlan", "bridge", "ppp"]
+                .iter()
+                .any(|prefix| numbered_interface(name, prefix))
+        })
         .ok_or("当前没有可用的 IPv4 出口。")?;
     let mask = field("mask:").and_then(|text| text.parse::<Ipv4Addr>().ok());
-    let prefix = mask.map_or_else(|| if field("destination:") == Some("default") { 0 } else { 32 }, |mask| u32::from(mask).leading_ones());
-    Ok(Route { interface: interface.into(), gateway: field("gateway:").and_then(|raw| raw.parse().ok()), prefix })
+    let prefix = mask.map_or_else(
+        || {
+            if field("destination:") == Some("default") {
+                0
+            } else {
+                32
+            }
+        },
+        |mask| u32::from(mask).leading_ones(),
+    );
+    Ok(Route {
+        interface: interface.into(),
+        gateway: field("gateway:").and_then(|raw| raw.parse().ok()),
+        prefix,
+    })
 }
 
 pub(super) async fn check_subnet_route() -> Result<(), String> {
@@ -221,10 +268,13 @@ pub(super) async fn check_subnet_route() -> Result<(), String> {
 
 pub(super) async fn egress(settings: &Settings, ingress: &str) -> Result<Route, String> {
     let dns = settings.dns_server.to_string();
-    let (primary, secondary, dns_route) = tokio::try_join!(
-        route("1.1.1.1"), route("8.8.8.8"), route(&dns)
-    ).map_err(|_| "无法读取 IPv4 出口或 DNS 路由。")?;
-    if primary.interface != secondary.interface || primary.interface != dns_route.interface || primary.interface == ingress {
+    let (primary, secondary, dns_route) =
+        tokio::try_join!(route("1.1.1.1"), route("8.8.8.8"), route(&dns))
+            .map_err(|_| "无法读取 IPv4 出口或 DNS 路由。")?;
+    if primary.interface != secondary.interface
+        || primary.interface != dns_route.interface
+        || primary.interface == ingress
+    {
         return Err("公网 IPv4 与 DNS 需要通过同一个可用出口。".into());
     }
     match settings.egress {
@@ -232,9 +282,16 @@ pub(super) async fn egress(settings: &Settings, ingress: &str) -> Result<Route, 
         Egress::Tailscale => {
             let links = get_links().await?;
             let matching = numbered_interface(&primary.interface, "utun")
-                && settings.tailscale_ip.is_some_and(|ip| links.get(&primary.interface).is_some_and(|link| link.has_address(ip)));
+                && settings.tailscale_ip.is_some_and(|ip| {
+                    links
+                        .get(&primary.interface)
+                        .is_some_and(|link| link.has_address(ip))
+                });
             if !matching {
-                return Err("当前 IPv4 出口未经过所选 Tailscale 隧道。请检查 Tailscale 出口和其他 VPN。".into());
+                return Err(
+                    "当前 IPv4 出口未经过所选 Tailscale 隧道。请检查 Tailscale 出口和其他 VPN。"
+                        .into(),
+                );
             }
         }
     }
@@ -258,14 +315,17 @@ pub(super) fn rules(ingress: &str, egress: &str, owns_forwarding: bool) -> Strin
     );
     if owns_forwarding {
         result.push_str("pass out quick inet proto udp from 0.0.0.0 port 68 to 255.255.255.255 port 67 no state\n");
-        result.push_str(&format!("block out quick on ! {ingress} inet from ! self to any\n"));
+        result.push_str(&format!(
+            "block out quick on ! {ingress} inet from ! self to any\n"
+        ));
     }
     result
 }
 
 pub(super) async fn check_pf_anchors() -> Result<(), String> {
     let (filter, nat) = tokio::try_join!(
-        run(PFCTL, &["-s", "rules"], None), run(PFCTL, &["-s", "nat"], None)
+        run(PFCTL, &["-s", "rules"], None),
+        run(PFCTL, &["-s", "nat"], None)
     )?;
     if !has_anchor(&filter, "anchor") || !has_anchor(&nat, "nat-anchor") {
         return Err("系统 PF 缺少网关所需的锚点，无法在保留现有防火墙规则的情况下启用。".into());
@@ -276,9 +336,12 @@ pub(super) async fn check_pf_anchors() -> Result<(), String> {
 fn has_anchor(rules: &str, kind: &str) -> bool {
     for line in rules.lines().map(str::trim) {
         let mut parts = line.split_whitespace();
-        let Some(action) = parts.next() else { continue; };
+        let Some(action) = parts.next() else {
+            continue;
+        };
         if action == kind {
-            return parts.next() == Some("\"com.apple/*\"") && matches!(parts.next(), None | Some("all"));
+            return parts.next() == Some("\"com.apple/*\"")
+                && matches!(parts.next(), None | Some("all"));
         }
         if matches!(action, "pass" | "block" | "nat" | "no" | "binat") {
             return false;
@@ -293,12 +356,25 @@ pub(super) async fn load_pf(rules: &str) -> Result<(), String> {
         .map(|_| ())
 }
 
-pub(super) async fn run(program: &str, args: &[&str], input: Option<&str>) -> Result<String, String> {
+pub(super) async fn run(
+    program: &str,
+    args: &[&str],
+    input: Option<&str>,
+) -> Result<String, String> {
     tokio::time::timeout(Duration::from_secs(3), async {
         let mut command = Command::new(program);
-        command.args(args).env_clear().env("LC_ALL", "C")
-            .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
-            .stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+        command
+            .args(args)
+            .env_clear()
+            .env("LC_ALL", "C")
+            .stdin(if input.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
         let mut child = command.spawn()?;
         if let Some(input) = input {
             if let Some(mut stdin) = child.stdin.take() {
@@ -306,21 +382,22 @@ pub(super) async fn run(program: &str, args: &[&str], input: Option<&str>) -> Re
             }
         }
         child.wait_with_output().await
-    }).await
-        .map_err(|_| format!("{program} 响应超时。"))?
-        .map_err(|_| format!("无法运行 {program}。"))
-        .and_then(|output| {
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            if !output.status.success() {
-                eprintln!("{program} {args:?}: {}", stderr.trim());
-                return Err(format!("{program} 未能应用网关设置。"));
-            }
-            if program == PFCTL && args == ["-E"] {
-                return Ok(format!("{stdout}{stderr}"));
-            }
-            Ok(stdout.into_owned())
-        })
+    })
+    .await
+    .map_err(|_| format!("{program} 响应超时。"))?
+    .map_err(|_| format!("无法运行 {program}。"))
+    .and_then(|output| {
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if !output.status.success() {
+            eprintln!("{program} {args:?}: {}", stderr.trim());
+            return Err(format!("{program} 未能应用网关设置。"));
+        }
+        if program == PFCTL && args == ["-E"] {
+            return Ok(format!("{stdout}{stderr}"));
+        }
+        Ok(stdout.into_owned())
+    })
 }
 
 #[cfg(test)]
@@ -339,9 +416,24 @@ mod tests {
     #[test]
     fn inventory_distinguishes_dedicated_ports_and_tagged_parents() {
         let inventory = Inventory::parse(INTERFACES, PORTS);
-        let candidates: Vec<_> = inventory.interfaces.iter().map(|item| (item.name.as_str(), item.dedicated, item.supports_vlan)).collect();
-        assert_eq!(candidates, [("en0", false, true), ("en1", true, true), ("vlan20", true, false)]);
-        let mut settings = Settings { enabled: true, interface_name: "en0".into(), ..Settings::default() };
+        let candidates: Vec<_> = inventory
+            .interfaces
+            .iter()
+            .map(|item| (item.name.as_str(), item.dedicated, item.supports_vlan))
+            .collect();
+        assert_eq!(
+            candidates,
+            [
+                ("en0", false, true),
+                ("en1", true, true),
+                ("vlan20", true, false)
+            ]
+        );
+        let mut settings = Settings {
+            enabled: true,
+            interface_name: "en0".into(),
+            ..Settings::default()
+        };
         assert!(inventory.preflight(&settings).is_err());
         settings.vlan_id = Some(20);
         assert!(inventory.preflight(&settings).is_ok());
@@ -353,22 +445,37 @@ mod tests {
 
     #[test]
     fn preflight_rejects_any_overlapping_subnet() {
-        let interfaces = format!("{INTERFACES}utun1: flags=1<UP>\n\tinet 192.168.1.1 netmask 0xffff0000\n");
-        let settings = Settings { enabled: true, interface_name: "en1".into(), ..Settings::default() };
-        assert!(Inventory::parse(&interfaces, PORTS).preflight(&settings).is_err());
+        let interfaces =
+            format!("{INTERFACES}utun1: flags=1<UP>\n\tinet 192.168.1.1 netmask 0xffff0000\n");
+        let settings = Settings {
+            enabled: true,
+            interface_name: "en1".into(),
+            ..Settings::default()
+        };
+        assert!(Inventory::parse(&interfaces, PORTS)
+            .preflight(&settings)
+            .is_err());
     }
 
     #[test]
     fn firewall_only_nats_marked_lan_traffic_on_the_chosen_uplink() {
         let rules = rules("vlan90", "utun12", true);
-        assert!(rules.starts_with("nat on utun12 inet from 192.168.55.0/24 to any tagged LUZEFLOW_GW"));
+        assert!(
+            rules.starts_with("nat on utun12 inet from 192.168.55.0/24 to any tagged LUZEFLOW_GW")
+        );
         assert!(rules.contains("block in quick on vlan90 all"));
         assert!(rules.contains("keep state (if-bound)\nblock out quick tagged LUZEFLOW_GW"));
         assert!(rules.contains("block out quick on ! vlan90 inet from 192.168.55.0/24"));
         assert!(!rules.contains("bridge0"));
         assert!(has_anchor("anchor \"com.apple/*\" all\n", "anchor"));
-        assert!(has_anchor("scrub-anchor \"com.apple/*\" all fragment reassemble\nanchor \"com.apple/*\" all\n", "anchor"));
-        assert!(!has_anchor("pass quick all\nanchor \"com.apple/*\" all\n", "anchor"));
+        assert!(has_anchor(
+            "scrub-anchor \"com.apple/*\" all fragment reassemble\nanchor \"com.apple/*\" all\n",
+            "anchor"
+        ));
+        assert!(!has_anchor(
+            "pass quick all\nanchor \"com.apple/*\" all\n",
+            "anchor"
+        ));
     }
 
     #[test]
@@ -384,6 +491,11 @@ mod tests {
         let after = parse_route(&dump.replace("10.0.0.1", "10.0.0.2")).unwrap();
         assert_ne!(before, after);
         assert_eq!(before.prefix, 0);
-        assert_eq!(parse_route("destination: 192.168.55.0\nmask: 255.255.255.0\ninterface: utun2\n").unwrap().prefix, 24);
+        assert_eq!(
+            parse_route("destination: 192.168.55.0\nmask: 255.255.255.0\ninterface: utun2\n")
+                .unwrap()
+                .prefix,
+            24
+        );
     }
 }

@@ -94,10 +94,7 @@ impl Settings {
         {
             return Err("interface_required");
         }
-        if self
-            .vlan_id
-            .is_some_and(|tag| !(1..=4094).contains(&tag))
-        {
+        if self.vlan_id.is_some_and(|tag| !(1..=4094).contains(&tag)) {
             return Err("VLAN ID 必须在 1 到 4094 之间。");
         }
         let octets = self.dns_server.octets();
@@ -175,7 +172,9 @@ enum Request {
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(tag = "state", rename_all = "camelCase", deny_unknown_fields)]
 enum Reply {
-    Ready { recovery_required: bool },
+    Ready {
+        recovery_required: bool,
+    },
     Running {
         interface: String,
         egress_interface: String,
@@ -206,7 +205,10 @@ async fn receive<T: serde::de::DeserializeOwned>(stream: &mut UnixStream) -> std
 }
 
 #[cfg(unix)]
-async fn read_frame<T: serde::de::DeserializeOwned>(stream: &mut UnixStream, length: u32) -> std::io::Result<T> {
+async fn read_frame<T: serde::de::DeserializeOwned>(
+    stream: &mut UnixStream,
+    length: u32,
+) -> std::io::Result<T> {
     use tokio::io::AsyncReadExt;
     if length > MAX_FRAME {
         return Err(std::io::Error::other("gateway frame too large"));
@@ -266,17 +268,34 @@ impl Service {
             tokio::spawn(async move {
                 loop {
                     tokio::time::sleep(Duration::from_secs(3)).await;
-                    let Some(service) = weak.upgrade() else { return; };
+                    let Some(service) = weak.upgrade() else {
+                        return;
+                    };
                     let identity = {
                         let gateway = service.lock().await;
-                        if gateway.closing { return; }
-                        gateway.active.as_ref().and_then(|session| Some((session.id, session.settings.tailscale_ip?, session.selected_exit?)))
+                        if gateway.closing {
+                            return;
+                        }
+                        gateway.active.as_ref().and_then(|session| {
+                            Some((
+                                session.id,
+                                session.settings.tailscale_ip?,
+                                session.selected_exit?,
+                            ))
+                        })
                     };
                     if let Some((id, local, exit)) = identity {
                         if luzeflow_tailscale::gateway_exit().await != Ok((local, exit)) {
                             let mut gateway = service.lock().await;
-                            if gateway.active.as_ref().is_some_and(|session| session.id == id) && gateway.stop().await.is_ok() {
-                                gateway.message = Some("Tailscale 出口已更换、离线或无法确认，网关已停止。".into());
+                            if gateway
+                                .active
+                                .as_ref()
+                                .is_some_and(|session| session.id == id)
+                                && gateway.stop().await.is_ok()
+                            {
+                                gateway.message = Some(
+                                    "Tailscale 出口已更换、离线或无法确认，网关已停止。".into(),
+                                );
                             }
                         }
                     }
@@ -315,8 +334,8 @@ async fn put_gateway(
     State(service): State<Service>,
     payload: Result<Json<Settings>, JsonRejection>,
 ) -> Result<Json<View>, ApiError> {
-    let Json(settings) = payload
-        .map_err(|_| error(StatusCode::BAD_REQUEST, "网关配置格式无效。"))?;
+    let Json(settings) =
+        payload.map_err(|_| error(StatusCode::BAD_REQUEST, "网关配置格式无效。"))?;
     settings
         .validate()
         .map_err(|message| error(StatusCode::BAD_REQUEST, message))?;
@@ -335,7 +354,14 @@ impl Gateway {
             }
             self.helper_ready = self.active.is_some();
             if self.active.is_none() {
-                if let Ok(Reply::Ready { recovery_required }) = request(&self.endpoint, self.owner, Request::Status, Duration::from_secs(1)).await {
+                if let Ok(Reply::Ready { recovery_required }) = request(
+                    &self.endpoint,
+                    self.owner,
+                    Request::Status,
+                    Duration::from_secs(1),
+                )
+                .await
+                {
                     self.helper_ready = true;
                     self.recovery_required = recovery_required;
                     if recovery_required && self.message.is_none() {
@@ -362,7 +388,8 @@ impl Gateway {
                 let reply = tokio::time::timeout(Duration::from_secs(1), async {
                     session.stream.read_exact(&mut header[count..]).await?;
                     read_frame(&mut session.stream, u32::from_be_bytes(header)).await
-                }).await;
+                })
+                .await;
                 Some(match reply {
                     Ok(Ok(Reply::Failed { message })) => message,
                     _ => HELPER_REJECTED.into(),
@@ -407,11 +434,16 @@ impl Gateway {
                 return if session.settings == settings {
                     Ok(())
                 } else {
-                    Err(error(StatusCode::CONFLICT, "请先关闭网关，再更换入口或出口。"))
+                    Err(error(
+                        StatusCode::CONFLICT,
+                        "请先关闭网关，再更换入口或出口。",
+                    ))
                 };
             }
             let selected_exit = if settings.egress == Egress::Tailscale {
-                let (local, exit) = luzeflow_tailscale::gateway_exit().await.map_err(|message| error(StatusCode::BAD_GATEWAY, message))?;
+                let (local, exit) = luzeflow_tailscale::gateway_exit()
+                    .await
+                    .map_err(|message| error(StatusCode::BAD_GATEWAY, message))?;
                 if settings.tailscale_ip != Some(local) {
                     return Err(error(StatusCode::BAD_GATEWAY, "Tailscale 本机地址已变化。"));
                 }
@@ -440,7 +472,9 @@ impl Gateway {
             let result = if let Some(session) = self.active.take() {
                 stop(session).await
             } else if self.recovery_required {
-                request(&self.endpoint, self.owner, Request::DisableGateway, TIMEOUT).await.and_then(stopped)
+                request(&self.endpoint, self.owner, Request::DisableGateway, TIMEOUT)
+                    .await
+                    .and_then(stopped)
             } else {
                 return Ok(());
             };
@@ -459,32 +493,52 @@ impl Gateway {
 #[cfg(unix)]
 async fn connect(path: &Path, owner: u32) -> Result<UnixStream, ApiError> {
     tokio::time::timeout(Duration::from_secs(2), UnixStream::connect(path))
-        .await.ok().and_then(Result::ok)
+        .await
+        .ok()
+        .and_then(Result::ok)
         .filter(|socket| socket.peer_cred().is_ok_and(|cred| cred.uid() == owner))
         .ok_or_else(|| error(StatusCode::SERVICE_UNAVAILABLE, HELPER_UNAVAILABLE))
 }
 
 #[cfg(unix)]
-async fn request(path: &Path, owner: u32, frame: Request, limit: Duration) -> Result<Reply, ApiError> {
+async fn request(
+    path: &Path,
+    owner: u32,
+    frame: Request,
+    limit: Duration,
+) -> Result<Reply, ApiError> {
     let mut stream = connect(path, owner).await?;
     tokio::time::timeout(limit, async {
         send(&mut stream, &frame).await?;
         receive(&mut stream).await
-    }).await.ok().and_then(Result::ok).ok_or_else(|| error(StatusCode::BAD_GATEWAY, HELPER_REJECTED))
+    })
+    .await
+    .ok()
+    .and_then(Result::ok)
+    .ok_or_else(|| error(StatusCode::BAD_GATEWAY, HELPER_REJECTED))
 }
 
 #[cfg(unix)]
 async fn start(path: &Path, settings: Settings, owner: u32) -> Result<Session, ApiError> {
     let mut stream = connect(path, owner).await?;
     let reply = tokio::time::timeout(TIMEOUT, async {
-        send(&mut stream, &Request::EnableGateway { settings: settings.clone() }).await?;
+        send(
+            &mut stream,
+            &Request::EnableGateway {
+                settings: settings.clone(),
+            },
+        )
+        .await?;
         receive(&mut stream).await
     })
     .await
     .ok()
     .and_then(Result::ok);
     match reply {
-        Some(Reply::Running { interface, egress_interface }) => Ok(Session {
+        Some(Reply::Running {
+            interface,
+            egress_interface,
+        }) => Ok(Session {
             stream,
             settings,
             interface,
@@ -507,7 +561,9 @@ async fn stop(mut session: Session) -> Result<(), ApiError> {
     .await
     .ok()
     .and_then(Result::ok);
-    reply.ok_or_else(|| error(StatusCode::BAD_GATEWAY, HELPER_REJECTED)).and_then(stopped)
+    reply
+        .ok_or_else(|| error(StatusCode::BAD_GATEWAY, HELPER_REJECTED))
+        .and_then(stopped)
 }
 
 #[cfg(unix)]
@@ -524,7 +580,10 @@ fn error(status: StatusCode, message: impl Into<String>) -> ApiError {
 }
 
 fn storage_error(_: crate::ControlPlaneError) -> ApiError {
-    error(StatusCode::INTERNAL_SERVER_ERROR, "无法读取或保存网关配置。")
+    error(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "无法读取或保存网关配置。",
+    )
 }
 
 #[cfg(target_os = "macos")]
@@ -546,10 +605,20 @@ mod tests {
         };
         assert_eq!(settings.validate(), Ok(()));
         for bad in ["en7\npass all", "bridge0", "utun5", "vlan3", "en", "-a"] {
-            assert!(Settings { interface_name: bad.into(), ..settings.clone() }.validate().is_err());
+            assert!(Settings {
+                interface_name: bad.into(),
+                ..settings.clone()
+            }
+            .validate()
+            .is_err());
         }
         for bad in [0, 4095] {
-            assert!(Settings { vlan_id: Some(bad), ..settings.clone() }.validate().is_err());
+            assert!(Settings {
+                vlan_id: Some(bad),
+                ..settings.clone()
+            }
+            .validate()
+            .is_err());
         }
     }
 
@@ -573,6 +642,7 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn helper_readiness_and_stop_are_session_bound() {
+        use std::os::unix::fs::MetadataExt;
         use tokio::io::AsyncReadExt;
         use tokio::net::UnixListener;
         let directory = tempfile::tempdir().unwrap();
@@ -581,17 +651,31 @@ mod tests {
         let runner = tokio::spawn(async move {
             let (mut socket, _) = listener.accept().await.unwrap();
             let uid = socket.peer_cred().unwrap().uid();
-            let Request::EnableGateway { settings } = receive(&mut socket).await.unwrap() else { panic!("expected enable") };
+            let Request::EnableGateway { settings } = receive(&mut socket).await.unwrap() else {
+                panic!("expected enable")
+            };
             assert_eq!(settings.vlan_id, Some(45));
-            send(&mut socket, &Reply::Running { interface: "vlan90".into(), egress_interface: "utun1".into() }).await.unwrap();
+            send(
+                &mut socket,
+                &Reply::Running {
+                    interface: "vlan90".into(),
+                    egress_interface: "utun1".into(),
+                },
+            )
+            .await
+            .unwrap();
             let mut end = [0];
             assert_eq!(socket.read(&mut end).await.unwrap(), 0);
             send(&mut socket, &Reply::Stopped).await.unwrap();
             uid
         });
-        let (probe, _) = UnixStream::pair().unwrap();
-        let owner = probe.peer_cred().unwrap().uid();
-        let settings = Settings { enabled: true, interface_name: "en7".into(), vlan_id: Some(45), ..Settings::default() };
+        let owner = std::fs::metadata(&path).unwrap().uid();
+        let settings = Settings {
+            enabled: true,
+            interface_name: "en7".into(),
+            vlan_id: Some(45),
+            ..Settings::default()
+        };
         let session = start(&path, settings, owner).await.unwrap();
         assert_eq!(session.interface, "vlan90");
         stop(session).await.unwrap();

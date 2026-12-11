@@ -174,7 +174,10 @@ impl Network {
                     || self.tun_kernel
                     || matches!(
                         command,
-                        Command::PrepareTun | Command::ActivateTun | Command::WithdrawTun | Command::DisableTun
+                        Command::PrepareTun
+                            | Command::ActivateTun
+                            | Command::WithdrawTun
+                            | Command::DisableTun
                     )
                 {
                     self.tun.uncertain(&error.message);
@@ -205,7 +208,12 @@ impl Network {
                         && uplink.len() < 16
                         && uplink.bytes().all(|byte| byte.is_ascii_alphanumeric()) =>
                 {
-                    return Ok(Some(Tunnel { fd, device, uplink, ipv6 }));
+                    return Ok(Some(Tunnel {
+                        fd,
+                        device,
+                        uplink,
+                        ipv6,
+                    }));
                 }
                 _ => return Err(NetworkError::failed("网络助手未返回有效的 TUN 设备。")),
             }
@@ -249,9 +257,8 @@ mod platform {
 
     impl Transport for Client {
         fn request(&mut self, command: Command) -> Result<(Reply, Option<OwnedFd>), NetworkError> {
-            let packaged = std::env::current_exe().is_ok_and(|path| {
-                path.ends_with("Contents/MacOS/luzeflowd")
-            });
+            let packaged = std::env::current_exe()
+                .is_ok_and(|path| path.ends_with("Contents/MacOS/luzeflowd"));
             if !packaged || unsafe { libc::geteuid() } == 0 {
                 return Err(NetworkError::unavailable());
             }
@@ -317,12 +324,17 @@ mod tests {
         serde_json::from_value(json!({
             "success": true, "conflict": false, "systemProxy": {"state": proxy},
             "tun": {"state": tun}
-        })).unwrap()
+        }))
+        .unwrap()
     }
 
-    fn workbench(directory: &Path, script: Vec<(Command, Result<Reply, NetworkError>)>) -> Workbench {
+    fn workbench(
+        directory: &Path,
+        script: Vec<(Command, Result<Reply, NetworkError>)>,
+    ) -> Workbench {
         let store = AppState::open(directory.to_path_buf()).unwrap();
-        let mut workbench = Workbench::new(directory.to_owned(), store, PathBuf::from("/usr/bin/false")).unwrap();
+        let mut workbench =
+            Workbench::new(directory.to_owned(), store, PathBuf::from("/usr/bin/false")).unwrap();
         workbench.network.transport = Arc::new(Mutex::new(Box::new(Script(script.into()))));
         workbench
     }
@@ -331,13 +343,30 @@ mod tests {
     async fn enabling_requires_a_profile_and_a_ready_kernel_before_contacting_helper() {
         let directory = tempfile::tempdir().unwrap();
         let mut service = workbench(directory.path(), vec![]);
-        for action in [Action::SetSystemProxy { enabled: true }, Action::SetTun { enabled: true }] {
-            assert!(service.execute(action).await.unwrap_err().message.contains("订阅"));
+        for action in [
+            Action::SetSystemProxy { enabled: true },
+            Action::SetTun { enabled: true },
+        ] {
+            assert!(service
+                .execute(action)
+                .await
+                .unwrap_err()
+                .message
+                .contains("订阅"));
         }
-        service.state.import_subscription("rules: ['MATCH,DIRECT']").unwrap();
+        service
+            .state
+            .import_subscription("rules: ['MATCH,DIRECT']")
+            .unwrap();
         let mut service = workbench(directory.path(), vec![]);
-        assert_eq!(service.set_tun(true).await.unwrap_err().code, "kernel_unavailable");
-        assert_eq!(service.set_system_proxy(true).await.unwrap_err().code, "kernel_unavailable");
+        assert_eq!(
+            service.set_tun(true).await.unwrap_err().code,
+            "kernel_unavailable"
+        );
+        assert_eq!(
+            service.set_system_proxy(true).await.unwrap_err().code,
+            "kernel_unavailable"
+        );
     }
 
     #[tokio::test]
@@ -345,7 +374,10 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let store = AppState::open(directory.path().to_path_buf()).unwrap();
         store.sync_network_modes(Some(true), Some(true)).unwrap();
-        let mut service = workbench(directory.path(), vec![(Command::Status, Ok(state("off", "off")))]);
+        let mut service = workbench(
+            directory.path(),
+            vec![(Command::Status, Ok(state("off", "off")))],
+        );
         let snapshot = service.snapshot().await;
         assert_eq!(snapshot.system_proxy.state, State::Off);
         assert_eq!(snapshot.tun.state, State::Off);
@@ -357,30 +389,42 @@ mod tests {
     #[tokio::test]
     async fn failed_restoration_is_visible_and_retriable_without_a_running_kernel() {
         let directory = tempfile::tempdir().unwrap();
-        let mut service = workbench(directory.path(), vec![
-            (Command::Status, Ok(state("on", "off"))),
-            (Command::DisableProxy, Err(NetworkError::unavailable())),
-            (Command::Status, Ok(state("recoveryRequired", "off"))),
-            (Command::DisableProxy, Ok(state("off", "off"))),
-        ]);
+        let mut service = workbench(
+            directory.path(),
+            vec![
+                (Command::Status, Ok(state("on", "off"))),
+                (Command::DisableProxy, Err(NetworkError::unavailable())),
+                (Command::Status, Ok(state("recoveryRequired", "off"))),
+                (Command::DisableProxy, Ok(state("off", "off"))),
+            ],
+        );
         service.state.sync_network_modes(Some(true), None).unwrap();
         assert!(service.set_system_proxy(false).await.is_err());
         assert_eq!(service.network.proxy.state, State::RecoveryRequired);
-        assert_eq!(service.state.overlay().unwrap()["system-proxy"]["enable"], true);
+        assert_eq!(
+            service.state.overlay().unwrap()["system-proxy"]["enable"],
+            true
+        );
         service.set_system_proxy(false).await.unwrap();
         assert_eq!(service.network.proxy.state, State::Off);
-        assert_eq!(service.state.overlay().unwrap()["system-proxy"]["enable"], false);
+        assert_eq!(
+            service.state.overlay().unwrap()["system-proxy"]["enable"],
+            false
+        );
     }
 
     #[tokio::test]
     async fn shutdown_withdraws_both_modes_in_order_and_is_idempotent() {
         let directory = tempfile::tempdir().unwrap();
-        let mut service = workbench(directory.path(), vec![
-            (Command::Status, Ok(state("on", "on"))),
-            (Command::DisableProxy, Ok(state("off", "on"))),
-            (Command::WithdrawTun, Ok(state("off", "recoveryRequired"))),
-            (Command::DisableTun, Ok(state("off", "off"))),
-        ]);
+        let mut service = workbench(
+            directory.path(),
+            vec![
+                (Command::Status, Ok(state("on", "on"))),
+                (Command::DisableProxy, Ok(state("off", "on"))),
+                (Command::WithdrawTun, Ok(state("off", "recoveryRequired"))),
+                (Command::DisableTun, Ok(state("off", "off"))),
+            ],
+        );
         service.network.request(Command::Status).await.unwrap();
         service.stop().await.unwrap();
         service.stop().await.unwrap();

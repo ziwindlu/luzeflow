@@ -43,7 +43,10 @@ pub(super) async fn run_helper() -> Result<(), String> {
     if mode == "--recover" {
         return restore(&journal).await;
     }
-    let uid: u32 = mode.parse().ok().filter(|uid| *uid > 0)
+    let uid: u32 = mode
+        .parse()
+        .ok()
+        .filter(|uid| *uid > 0)
         .ok_or("网关助手的用户 UID 无效。")?;
     if let Err(error) = restore(&journal).await {
         eprintln!("网关恢复待重试：{error}");
@@ -56,9 +59,7 @@ pub(super) async fn run_helper() -> Result<(), String> {
             _ = terminate.recv() => return Ok(()),
             stream = socket.0.accept() => stream.map_err(|error| error.to_string())?,
         };
-        if clients.accepts(&stream)
-            && serve_session(stream, &journal, &mut terminate).await
-        {
+        if clients.accepts(&stream) && serve_session(stream, &journal, &mut terminate).await {
             return Ok(());
         }
     }
@@ -69,8 +70,13 @@ fn lock_helper(directory: &Path) -> Result<File, String> {
     if !metadata.is_dir() || metadata.uid() != 0 || metadata.mode() & 0o022 != 0 {
         return Err("网关助手安装目录需要由管理员独占管理。".into());
     }
-    let lock = File::options().create(true).truncate(false).read(true).write(true)
-        .open(directory.join("gateway.lock")).map_err(|error| error.to_string())?;
+    let lock = File::options()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(directory.join("gateway.lock"))
+        .map_err(|error| error.to_string())?;
     if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
         return Err("网关助手已经在运行。".into());
     }
@@ -89,7 +95,8 @@ impl GatewaySocket {
             fs::remove_file(path).map_err(|error| error.to_string())?;
         }
         let socket = Self(UnixListener::bind(path).map_err(|error| error.to_string())?);
-        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).map_err(|error| error.to_string())?;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600))
+            .map_err(|error| error.to_string())?;
         let c_path = CString::new(SOCKET).map_err(|error| error.to_string())?;
         if unsafe { libc::chown(c_path.as_ptr(), uid, u32::MAX) } != 0 {
             return Err(io::Error::last_os_error().to_string());
@@ -113,7 +120,9 @@ async fn serve_session(mut stream: UnixStream, journal: &Path, terminate: &mut S
         Ok(Ok(Request::EnableGateway { settings })) => settings,
         Ok(Ok(request)) => {
             let reply = match request {
-                Request::Status => Reply::Ready { recovery_required: journal.exists() },
+                Request::Status => Reply::Ready {
+                    recovery_required: journal.exists(),
+                },
                 Request::DisableGateway => match restore(journal).await {
                     Ok(()) => Reply::Stopped,
                     Err(message) => Reply::Failed { message },
@@ -180,19 +189,26 @@ impl Journal {
 }
 
 async fn boot_id() -> Result<String, String> {
-    Ok(run(SYSCTL, &["-n", "kern.bootsessionuuid"], None).await?.trim().to_owned())
+    Ok(run(SYSCTL, &["-n", "kern.bootsessionuuid"], None)
+        .await?
+        .trim()
+        .to_owned())
 }
 
 async fn restore(path: &Path) -> Result<(), String> {
     let mut journal = match fs::read(path) {
-        Ok(data) => serde_json::from_slice::<Journal>(&data).map_err(|_| "网关恢复记录无法读取。")?,
+        Ok(data) => {
+            serde_json::from_slice::<Journal>(&data).map_err(|_| "网关恢复记录无法读取。")?
+        }
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(error.to_string()),
     };
     if boot_id().await? == journal.boot {
         if journal.forwarding {
             let current = pf_references().await?;
-            if current.iter().all(|token| journal.pf_references.contains(token) || Some(*token) == journal.token)
+            if current
+                .iter()
+                .all(|token| journal.pf_references.contains(token) || Some(*token) == journal.token)
                 && run(SYSCTL, &["-n", FORWARDING], None).await?.trim() == "1"
             {
                 run(SYSCTL, &["-w", "net.inet.ip.forwarding=0"], None).await?;
@@ -202,22 +218,45 @@ async fn restore(path: &Path) -> Result<(), String> {
         }
         if let Some(link) = network::get_links().await?.get(&journal.interface) {
             if let Some(vlan) = &journal.vlan {
-                if vlan.index.is_some_and(|owned| interface_index(&journal.interface).ok() == Some(owned))
-                    && (link.is_vlan(&vlan.parent, vlan.tag) || link.unconfigured_vlan()) {
+                if vlan
+                    .index
+                    .is_some_and(|owned| interface_index(&journal.interface).ok() == Some(owned))
+                    && (link.is_vlan(&vlan.parent, vlan.tag) || link.unconfigured_vlan())
+                {
                     run(IFCONFIG, &[&journal.interface, "destroy"], None).await?;
                 }
             } else if journal.addressing && link.mac() == Some(journal.mac.as_str()) {
                 if link.has_gateway() {
-                    run(IFCONFIG, &[&journal.interface, "inet", "192.168.55.1", "-alias"], None).await?;
+                    run(
+                        IFCONFIG,
+                        &[&journal.interface, "inet", "192.168.55.1", "-alias"],
+                        None,
+                    )
+                    .await?;
                 }
-                if !journal.was_up && network::get_links().await?.get(&journal.interface).is_some_and(|link| link.unnumbered()) {
+                if !journal.was_up
+                    && network::get_links()
+                        .await?
+                        .get(&journal.interface)
+                        .is_some_and(|link| link.unnumbered())
+                {
                     run(IFCONFIG, &[&journal.interface, "down"], None).await?;
                 }
             }
         }
         if journal.filter {
             if journal.served && interface_index(&journal.egress).is_ok() {
-                run(PFCTL, &["-i", &journal.egress, "-k", luzeflow_core::gateway::DEFAULT_SUBNET], None).await?;
+                run(
+                    PFCTL,
+                    &[
+                        "-i",
+                        &journal.egress,
+                        "-k",
+                        luzeflow_core::gateway::DEFAULT_SUBNET,
+                    ],
+                    None,
+                )
+                .await?;
             }
             network::load_pf("").await?;
             journal.filter = false;
@@ -241,10 +280,20 @@ fn parse_references(output: &str) -> Result<Vec<u64>, String> {
     let mut tokens = Vec::new();
     for line in output.lines() {
         let fields: Vec<_> = line.split_whitespace().collect();
-        if fields.first().and_then(|pid| pid.parse::<u32>().ok()).is_some() {
-            let days = fields.iter().rposition(|field| matches!(*field, "day" | "days")).unwrap_or(fields.len());
-            let token = days.checked_sub(2).and_then(|index| fields.get(index))
-                .and_then(|field| field.parse().ok()).ok_or("无法确认 PF 的会话引用。")?;
+        if fields
+            .first()
+            .and_then(|pid| pid.parse::<u32>().ok())
+            .is_some()
+        {
+            let days = fields
+                .iter()
+                .rposition(|field| matches!(*field, "day" | "days"))
+                .unwrap_or(fields.len());
+            let token = days
+                .checked_sub(2)
+                .and_then(|index| fields.get(index))
+                .and_then(|field| field.parse().ok())
+                .ok_or("无法确认 PF 的会话引用。")?;
             tokens.push(token);
         }
     }
@@ -266,7 +315,10 @@ async fn enable(settings: Settings, path: &Path) -> Result<Active, String> {
         pf_references(),
     )?;
     inventory.preflight(&settings)?;
-    let link = inventory.links.get(&settings.interface_name).ok_or("未找到所选网络接口。")?;
+    let link = inventory
+        .links
+        .get(&settings.interface_name)
+        .ok_or("未找到所选网络接口。")?;
     let iface = if settings.vlan_id.is_some() {
         inventory.free_vlan()?
     } else {
@@ -278,7 +330,11 @@ async fn enable(settings: Settings, path: &Path) -> Result<Active, String> {
         interface: iface,
         mac: link.mac().ok_or("无法识别所选网络接口。")?.into(),
         was_up: link.up(),
-        vlan: settings.vlan_id.map(|tag| Vlan { tag, parent: settings.interface_name.clone(), index: None }),
+        vlan: settings.vlan_id.map(|tag| Vlan {
+            tag,
+            parent: settings.interface_name.clone(),
+            index: None,
+        }),
         token: None,
         filter: false,
         forwarding: false,
@@ -288,7 +344,15 @@ async fn enable(settings: Settings, path: &Path) -> Result<Active, String> {
         pf_references: references,
     };
     journal.save(path)?;
-    match apply(&settings, egress, previous_forwarding.trim(), &mut journal, path).await {
+    match apply(
+        &settings,
+        egress,
+        previous_forwarding.trim(),
+        &mut journal,
+        path,
+    )
+    .await
+    {
         Ok(active) => Ok(active),
         Err(error) => match restore(path).await {
             Ok(()) => Err(error),
@@ -317,16 +381,31 @@ async fn apply(
             run(IFCONFIG, &[&interface, "destroy"], None).await?;
             return Err(error);
         }
-        run(IFCONFIG, &[&interface, "vlan", &tag.to_string(), "vlandev", &parent], None).await?;
-        if !network::get_links().await?.get(&interface).is_some_and(|link| link.is_vlan(&parent, tag)) {
+        run(
+            IFCONFIG,
+            &[&interface, "vlan", &tag.to_string(), "vlandev", &parent],
+            None,
+        )
+        .await?;
+        if !network::get_links()
+            .await?
+            .get(&interface)
+            .is_some_and(|link| link.is_vlan(&parent, tag))
+        {
             return Err("未能确认 VLAN 已配置。".into());
         }
     }
 
-    let token = run(PFCTL, &["-E"], None).await?.lines().find_map(|line| {
-        let (label, value) = line.split_once(':')?;
-        (label.trim() == "Token").then(|| value.trim().parse::<u64>().ok()).flatten()
-    }).ok_or("无法取得 PF 网关的会话授权。")?;
+    let token = run(PFCTL, &["-E"], None)
+        .await?
+        .lines()
+        .find_map(|line| {
+            let (label, value) = line.split_once(':')?;
+            (label.trim() == "Token")
+                .then(|| value.trim().parse::<u64>().ok())
+                .flatten()
+        })
+        .ok_or("无法取得 PF 网关的会话授权。")?;
     journal.token = Some(token);
     if let Err(error) = journal.save(path) {
         let _ = run(PFCTL, &["-X", &token.to_string()], None).await;
@@ -338,9 +417,16 @@ async fn apply(
 
     journal.addressing = true;
     journal.save(path)?;
-    run(IFCONFIG, &[&interface, "inet", "192.168.55.1/24", "alias", "up"], None).await?;
+    run(
+        IFCONFIG,
+        &[&interface, "inet", "192.168.55.1/24", "alias", "up"],
+        None,
+    )
+    .await?;
     if network::route("192.168.55.2").await?.interface != interface {
-        return Err("系统没有将网关子网路由到所选网卡。若在用 Tailscale 出口，请允许访问本地网络。".into());
+        return Err(
+            "系统没有将网关子网路由到所选网卡。若在用 Tailscale 出口，请允许访问本地网络。".into(),
+        );
     }
     let ingress_index = interface_index(&interface)?;
     let egress_index = interface_index(&egress.interface)?;
@@ -348,16 +434,32 @@ async fn apply(
         eprintln!("gateway DHCP bind: {error}");
         "无法在入口启动 DHCP。请检查是否已有 DHCP 服务占用 UDP 67。"
     })?;
-    let dhcp_server = dhcp::Server::persistent(settings.dns_server, lease_path(path, settings, &journal.mac)?)
-        .map_err(|_| "无法读取网关 DHCP 租约。")?;
-    network::load_pf(&network::rules(&interface, &egress.interface, previous_forwarding == "0")).await?;
+    let dhcp_server = dhcp::Server::persistent(
+        settings.dns_server,
+        lease_path(path, settings, &journal.mac)?,
+    )
+    .map_err(|_| "无法读取网关 DHCP 租约。")?;
+    network::load_pf(&network::rules(
+        &interface,
+        &egress.interface,
+        previous_forwarding == "0",
+    ))
+    .await?;
 
     if previous_forwarding == "0" {
         journal.forwarding = true;
         journal.save(path)?;
         run(SYSCTL, &["-w", "net.inet.ip.forwarding=1"], None).await?;
     }
-    let active = Active { settings: settings.clone(), interface, ingress_index, egress, egress_index, dhcp, dhcp_server };
+    let active = Active {
+        settings: settings.clone(),
+        interface,
+        ingress_index,
+        egress,
+        egress_index,
+        dhcp,
+        dhcp_server,
+    };
     active.healthy().await?;
     journal.served = true;
     journal.save(path)?;
@@ -371,7 +473,11 @@ fn lease_path(journal: &Path, settings: &Settings, mac: &str) -> Result<PathBuf,
     if network_id.len() != 12 || !network_id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err("网关网卡硬件地址无效。".into());
     }
-    Ok(directory.join(format!("{}-{network_id}-{}.json", settings.interface_name, settings.vlan_id.unwrap_or(0))))
+    Ok(directory.join(format!(
+        "{}-{network_id}-{}.json",
+        settings.interface_name,
+        settings.vlan_id.unwrap_or(0)
+    )))
 }
 
 struct Active {
@@ -400,19 +506,29 @@ impl Active {
             run(PFCTL, &["-a", ANCHOR, "-s", "nat"], None),
             network::check_pf_anchors(),
         )?;
-        if egress.interface != self.egress.interface || egress.gateway != self.egress.gateway || ingress.interface != self.interface {
+        if egress.interface != self.egress.interface
+            || egress.gateway != self.egress.gateway
+            || ingress.interface != self.interface
+        {
             return Err("IPv4 出口或网关路由已变化。".into());
         }
-        if forwarding.trim() != "1" || !pf.lines().any(|line| line.starts_with("Status: Enabled"))
+        if forwarding.trim() != "1"
+            || !pf.lines().any(|line| line.starts_with("Status: Enabled"))
             || !installed.contains("LUZEFLOW_GW")
-            || !nat.lines().any(|line| line.starts_with("nat ") && line.contains("LUZEFLOW_GW"))
+            || !nat
+                .lines()
+                .any(|line| line.starts_with("nat ") && line.contains("LUZEFLOW_GW"))
         {
             return Err("网关的 IPv4 转发或 PF 规则已停用。".into());
         }
         Ok(())
     }
 
-    async fn monitor(mut self, stream: &mut UnixStream, terminate: &mut Signal) -> (bool, Option<String>) {
+    async fn monitor(
+        mut self,
+        stream: &mut UnixStream,
+        terminate: &mut Signal,
+    ) -> (bool, Option<String>) {
         let mut buffer = [0; 4096];
         let mut lease = [0];
         let mut health = tokio::time::interval(Duration::from_secs(3));
@@ -471,11 +587,17 @@ fn bind_dhcp(index: u32) -> io::Result<UdpSocket> {
         sin_len: std::mem::size_of::<libc::sockaddr_in>() as u8,
         sin_family: libc::AF_INET as u8,
         sin_port: 67_u16.to_be(),
-        sin_addr: libc::in_addr { s_addr: u32::from(Ipv4Addr::UNSPECIFIED) },
+        sin_addr: libc::in_addr {
+            s_addr: u32::from(Ipv4Addr::UNSPECIFIED),
+        },
         sin_zero: [0; 8],
     };
     socket_result(unsafe {
-        libc::bind(fd, std::ptr::from_ref(&address).cast(), u32::from(address.sin_len))
+        libc::bind(
+            fd,
+            std::ptr::from_ref(&address).cast(),
+            u32::from(address.sin_len),
+        )
     })?;
     UdpSocket::from_std(socket)
 }
@@ -489,7 +611,8 @@ fn bind_interface(fd: RawFd, index: u32) -> io::Result<()> {
             std::ptr::from_ref(&index).cast(),
             std::mem::size_of_val(&index) as libc::socklen_t,
         )
-    }).map(|_| ())
+    })
+    .map(|_| ())
 }
 
 fn socket_result(result: libc::c_int) -> io::Result<libc::c_int> {
@@ -508,7 +631,9 @@ mod tests {
     fn reads_shared_pf_reference_tokens_without_process_name_assumptions() {
         let tokens = parse_references("TOKENS:\nPID  Process Name   TOKEN     TIMESTAMP\n12  pfctl  987654321  0 days 00:01:23\n14  sharing service 12345678  1 days 01:02:04\n").unwrap();
         assert_eq!(tokens, [987654321, 12345678]);
-        assert!(parse_references("No pf_enabled references").unwrap().is_empty());
+        assert!(parse_references("No pf_enabled references")
+            .unwrap()
+            .is_empty());
         assert!(parse_references("12 pfctl malformed output").is_err());
     }
 }

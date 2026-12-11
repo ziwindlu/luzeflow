@@ -204,13 +204,18 @@ export interface TranslationResources {
             unlock: string
           }
           tabs: {
+            chains: string
             connections: string
+            customRules: string
+            gateway: string
             home: string
             logs: string
             profiles: string
             proxies: string
+            routes: string
             rules: string
             settings: string
+            tailscale: string
             unlock: string
           }
         }

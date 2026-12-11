@@ -83,7 +83,7 @@ Join [@clash_verge_rev](https://t.me/clash_verge_re) for update announcements.
 ## Features
 
 - Built on high-performance Rust with the Tauri 2 framework
-- Ships with the embedded [Clash.Meta (mihomo)](https://github.com/MetaCubeX/mihomo) core and supports switching to the `Alpha` channel
+- Ships with the stable [Clash Meta](https://wiki.metacubex.one/) core.
 - Clean, polished UI with theme color controls, proxy group/tray icons, and `CSS Injection`
 - Enhanced profile management (Merge and Script helpers) with configuration syntax hints
 - System proxy controls, guard mode, and `TUN` (virtual network adapter) support
@@ -121,7 +121,7 @@ Clash Verge Rev builds on or draws inspiration from these projects:
 - [zzzgydi/clash-verge](https://github.com/zzzgydi/clash-verge): A Tauri-based Clash GUI for Windows, macOS, and Linux.
 - [tauri-apps/tauri](https://github.com/tauri-apps/tauri): Build smaller, faster, more secure desktop apps with a web frontend.
 - [Dreamacro/clash](https://github.com/Dreamacro/clash): A rule-based tunnel written in Go.
-- [MetaCubeX/mihomo](https://github.com/MetaCubeX/mihomo): A rule-based tunnel written in Go.
+- [Clash Meta](https://wiki.metacubex.one/): A rule-based tunnel written in Go.
 - [Fndroid/clash_for_windows_pkg](https://github.com/Fndroid/clash_for_windows_pkg): A Clash GUI for Windows and macOS.
 - [vitejs/vite](https://github.com/vitejs/vite): Next-generation frontend tooling with blazing-fast DX.
 

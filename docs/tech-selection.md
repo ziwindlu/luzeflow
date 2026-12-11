@@ -16,7 +16,7 @@
 | 桌面壳 | Tauri 2 + React + TypeScript + Vite | Electron、纯 SwiftUI | 体积小，Rust 控制面可复用，Web UI 便于后续跨平台 |
 | 核心语言 | Rust stable | Go 主程序、Node 后端 | 与 helper/sidecar 编排、后续 MITM 栈一致 |
 | 内核 | 官方 Clash Meta sidecar | in-tree 编译 mihomo、自研内核 | 跟上游发行节奏，避免 fork 维护；对外只称 Clash Meta |
-| GUI 参考 | Clash Verge Rev（只读） | 复制 Verge 源码 | 借鉴 UX，代码自己写，规避 GPL 源码混贴 |
+| GUI 基线 | Clash Verge Rev fork | 独立维护桌面工作台 | 在上游订阅、规则和代理组基础上增加管理功能，保留 Git 历史及 GPL-3.0 许可证 |
 | 检视代理 | hudsucker + rcgen | 自研 TLS 终结、reqwest MITM | 现成 MITM 中间件，证书用 rcgen 本地生成 |
 | 改写 | 纯函数 URL/Header 匹配 | JS hook、完整脚本引擎 | v1 可审计、可测试；2MB body 上限避免大对象 |
 | 系统代理 / TUN | helper + 系统能力，TUN 走内核既有方案 | Network Extension（v2） | v1 先打通系统代理 + TUN，NE 成本放到跨平台之后 |

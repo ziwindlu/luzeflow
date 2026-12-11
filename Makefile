@@ -1,8 +1,7 @@
 SHELL := /bin/bash
 .DEFAULT_GOAL := ci
 
-.PHONY: network-test network-install network-uninstall
-PREVIEW_APP := $(CURDIR)/apps/desktop/src-tauri/target/release/bundle/macos/Luzeflow.app
+.PHONY: network-test network-proxy-test network-tun-test network-install network-uninstall test-root test-desktop-legacy test-packaging
 NETWORK_SRC := $(CURDIR)/native/network
 .PHONY: setup refs refs-update sidecar preview-app gateway-install gateway-uninstall test lint docs ci clean help
 
@@ -18,7 +17,10 @@ CARGO ?= cargo
 BIOME := $(ROOT)/node_modules/.bin/biome
 REDOCLY := $(ROOT)/node_modules/.bin/redocly
 VITEST := $(ROOT)/apps/desktop/node_modules/.bin/vitest
-PREVIEW_APP := $(ROOT)/apps/desktop/src-tauri/target/release/bundle/macos/Luzeflow.app
+VERGE := $(ROOT)/apps/verge
+LEGACY_APP := $(ROOT)/apps/desktop/src-tauri/target/release/bundle/macos/Luzeflow.app
+.PHONY: preview-legacy
+.PHONY: verge-setup verge-web verge-test verge-lint verge-rust-lint verge-clippy verge-rust-test
 DOCS := README.md LICENSE AGENTS.md CONTRIBUTING.md PRIVACY.md \
 	docs/prd.md docs/spec.md docs/plan.md docs/design.md docs/tech-selection.md docs/roadmap.md docs/references.md \
 	docs/openapi/luzeflow.yaml \
@@ -42,7 +44,9 @@ DOCS := README.md LICENSE AGENTS.md CONTRIBUTING.md PRIVACY.md \
 	docs/prd/P17-routing-rules.md docs/spec/P17-routing-rules.md \
 	docs/prd/P18-dns.md docs/spec/P18-dns.md \
 	docs/prd/P19-gateway-vlan.md docs/spec/P19-gateway-vlan.md \
-	docs/prd/P20-gateway-tailscale.md docs/spec/P20-gateway-tailscale.md
+	docs/prd/P20-gateway-tailscale.md docs/spec/P20-gateway-tailscale.md \
+	docs/prd/P21-system-routes.md docs/spec/P21-system-routes.md \
+	docs/prd/P22-proxy-chains.md docs/spec/P22-proxy-chains.md
 
 help:
 	@printf '%s\n' \
@@ -50,12 +54,13 @@ help:
 		'make refs         - shallow-clone read-only upstream references' \
 		'make refs-update  - re-fetch the reference clones' \
 		'make sidecar      - download official Clash Meta darwin binaries' \
-		'make preview-app  - build the local macOS .app and verify its gateway binaries' \
+		'make preview-app  - build the Clash Verge Rev fork and verify Luzeflow.app' \
+		'make verge-web    - typecheck and build the fork frontend' \
 		'sudo make gateway-install   - install the helper and pin the preview clients' \
 		'sudo make gateway-uninstall - recover and remove the installed helper' \
 		'make network-install - install the preview network helper with administrator approval' \
 		'make network-uninstall - restore network settings and remove the installed helper' \
-		'make test         - cargo test --workspace + vitest' \
+		'make test         - fork, control plane and desktop regression tests' \
 		'make lint         - rustfmt, clippy -D warnings, Biome, OpenAPI lint' \
 		'make docs         - confirm required docs exist' \
 		'make ci           - lint + test' \
@@ -71,6 +76,30 @@ setup:
 	@$(PNPM) --version
 	@if command -v rustup >/dev/null; then rustup component add rustfmt clippy; fi
 	@$(PNPM) install
+	@$(MAKE) verge-setup
+
+verge-setup:
+	@cd "$(VERGE)" && $(PNPM) install --frozen-lockfile
+
+verge-web:
+	@cd "$(VERGE)" && $(PNPM) run web:build
+
+verge-test:
+	@cd "$(VERGE)" && $(PNPM) run test
+
+verge-lint:
+	@cd "$(VERGE)" && $(PNPM) run typecheck
+	@cd "$(VERGE)" && $(PNPM) exec biome format src tests
+
+verge-rust-lint:
+	@cd "$(VERGE)" && $(CARGO) fmt -p clash-verge -- --check
+	@$(MAKE) verge-clippy
+
+verge-clippy:
+	@cd "$(VERGE)" && $(CARGO) clippy --locked -p clash-verge --all-targets --features clippy -- -D warnings
+
+verge-rust-test:
+	@cd "$(VERGE)" && $(CARGO) test --locked -p clash-verge --lib --features clippy
 
 refs:
 	@mkdir -p "$(THIRD_PARTY)"
@@ -89,7 +118,7 @@ refs:
 	else \
 		git clone --depth 1 https://github.com/omjadas/hudsucker.git "$(HUDSUCKER_REF)"; \
 	fi
-	@echo "references are read-only. do not copy-paste Clash Verge Rev sources into this repo."
+	@echo "reference clones are read-only; the product fork is in apps/verge"
 
 refs-update: refs
 	@git -C "$(CLASH_META_REF)" fetch --depth 1 origin Meta
@@ -111,6 +140,9 @@ sidecar:
 	echo "sidecars written under $(SIDECAR_DIR)"
 
 preview-app:
+	@CARGO="$(CARGO)" PNPM="$(PNPM)" /bin/bash "$(ROOT)/packaging/macos/build-verge.sh"
+
+preview-legacy:
 	@set -eu; \
 	test "$$(/usr/bin/id -u)" != 0 || { echo 'error: build the preview as your desktop user'; exit 1; }; \
 	triple=$$(rustc -vV | sed -n 's/^host: //p'); \
@@ -133,19 +165,18 @@ preview-app:
 		/usr/bin/codesign --sign - "$$binaries/clash-meta-$$triple"; \
 	fi
 	@$(PNPM) --filter @luzeflow/desktop tauri build --bundles app --no-sign
-	@/usr/bin/codesign --force --sign - "$(PREVIEW_APP)"
-	@/usr/bin/python3 -I "$(ROOT)/packaging/macos/gateway.py" verify-preview
+	@/bin/bash "$(NETWORK_SRC)/package.sh" "$(LEGACY_APP)" "$(ROOT)/target/network-package"
+	@/usr/bin/codesign --force --sign - "$(LEGACY_APP)"
 
 gateway-install:
 	@/usr/bin/python3 -I "$(ROOT)/packaging/macos/gateway.py" install
 
 gateway-uninstall:
 	@/usr/bin/python3 -I "$(ROOT)/packaging/macos/gateway.py" uninstall
-	@/bin/bash "$(NETWORK_SRC)/package.sh" "$(PREVIEW_APP)" "$(ROOT)/target/network-package"
 
 network-install:
-	@test -f "$(PREVIEW_APP)/Contents/Resources/Luzeflow Network Helper.pkg" || { echo 'run make preview-app first'; exit 1; }
-	@sudo /usr/sbin/installer -pkg "$(PREVIEW_APP)/Contents/Resources/Luzeflow Network Helper.pkg" -target /
+	@test -f "$(LEGACY_APP)/Contents/Resources/Luzeflow Network Helper.pkg" || { echo 'run make preview-legacy first'; exit 1; }
+	@sudo /usr/sbin/installer -pkg "$(LEGACY_APP)/Contents/Resources/Luzeflow Network Helper.pkg" -target /
 
 network-uninstall:
 	@if /bin/launchctl print system/dev.luzeflow.network >/dev/null 2>&1; then sudo /bin/launchctl bootout system/dev.luzeflow.network; fi
@@ -153,22 +184,30 @@ network-uninstall:
 	@sudo /bin/rm -f /Library/LaunchDaemons/dev.luzeflow.network.plist /Library/PrivilegedHelperTools/dev.luzeflow.network /Library/PrivilegedHelperTools/dev.luzeflow.network-clash-meta
 	@if /usr/sbin/pkgutil --pkg-info dev.luzeflow.network.pkg >/dev/null 2>&1; then sudo /usr/sbin/pkgutil --forget dev.luzeflow.network.pkg; fi
 
-network-test:
+network-test: network-proxy-test network-tun-test
+
+network-proxy-test network-tun-test:
 ifeq ($(shell uname -s),Darwin)
 	@mkdir -p "$(ROOT)/target/network-tests"
-	@set -eu; for unit in ProxySettings Tunnel; do \
-		xcrun clang -fobjc-arc -fblocks -Wall -Wextra -Werror -I"$(NETWORK_SRC)" \
-			"$(NETWORK_SRC)/$$unit.m" "$(NETWORK_SRC)/tests/$${unit}Tests.m" \
-			-framework Foundation -framework SystemConfiguration -o "$(ROOT)/target/network-tests/$$unit"; \
-		"$(ROOT)/target/network-tests/$$unit"; \
-	done
+	@set -eu; unit=$(if $(filter network-proxy-test,$@),ProxySettings,Tunnel); \
+	xcrun clang -fobjc-arc -fblocks -Wall -Wextra -Werror -I"$(NETWORK_SRC)" \
+		"$(NETWORK_SRC)/$$unit.m" "$(NETWORK_SRC)/tests/$${unit}Tests.m" \
+		-framework Foundation -framework SystemConfiguration -o "$(ROOT)/target/network-tests/$$unit"; \
+	"$(ROOT)/target/network-tests/$$unit"
 endif
 
-test: network-test
-	@$(CARGO) test --workspace
+test: test-root test-desktop-legacy test-packaging network-proxy-test verge-test verge-rust-test
+
+test-root:
+	@$(CARGO) test --workspace --locked
+
+test-desktop-legacy:
 	@$(VITEST) run --config $(ROOT)/apps/desktop/vitest.config.ts --root $(ROOT)/apps/desktop
 
-lint:
+test-packaging:
+	@python3 -IB -m unittest discover -s "$(ROOT)/packaging/macos"
+
+lint: verge-lint verge-rust-lint
 	@$(CARGO) fmt --all -- --check
 	@$(CARGO) clippy --workspace --all-targets -- -D warnings
 	@$(BIOME) check apps/desktop

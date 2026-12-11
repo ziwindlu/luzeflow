@@ -1,11 +1,10 @@
 import { DragDropProvider, KeyboardSensor, PointerSensor } from '@dnd-kit/react'
-import { Box, List, Menu, MenuItem, SvgIcon } from '@mui/material'
+import { Box, List, Menu, MenuItem, SvgIcon, Typography } from '@mui/material'
 import { useCallback, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import iconDark from '@/assets/image/icon_dark.svg?react'
 import iconLight from '@/assets/image/icon_light.svg?react'
-import LogoSvg from '@/assets/image/logo.svg?react'
 import { useVerge } from '@/hooks/use-verge'
 import { useNavMenuOrder } from '@/pages/_layout/hooks'
 import { navItems } from '@/pages/_navigation'
@@ -100,13 +99,15 @@ export const LayoutSidebar = (props: LayoutSidebarProps) => {
     const item = navItemMap.get(path)
     if (!item) return null
 
+    if (!menuUnlocked) {
+      return (
+        <LayoutItem key={path} to={path} icon={item.icon}>
+          {t(item.label)}
+        </LayoutItem>
+      )
+    }
     return (
-      <SortableItem
-        key={item.path}
-        id={item.path}
-        index={index}
-        disabled={!menuUnlocked}
-      >
+      <SortableItem key={item.path} id={item.path} index={index}>
         {(sortable) => (
           <LayoutItem to={item.path} icon={item.icon} sortable={sortable}>
             {t(item.label)}
@@ -139,7 +140,14 @@ export const LayoutSidebar = (props: LayoutSidebarProps) => {
             }}
             inheritViewBox
           />
-          <LogoSvg fill={isDark ? 'white' : 'black'} />
+          {!isCollapsed && (
+            <Typography
+              component="span"
+              sx={{ alignSelf: 'center', fontSize: 21, fontWeight: 700 }}
+            >
+              Luzeflow
+            </Typography>
+          )}
         </div>
         <UpdateButton className="the-newbtn" />
       </div>

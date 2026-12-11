@@ -1,10 +1,11 @@
-use super::{CmdResult, proxy_aware_coded_error};
+use super::{CmdResult, StringifyErr as _, proxy_aware_coded_error};
 use crate::core::{
     CoreManager,
     service::{SERVICE_MANAGER, ServiceStatus},
 };
 
 async fn execute_service_operation_sync(status: ServiceStatus, error_code: &str) -> CmdResult {
+    crate::core::service::ensure_compatible_service().stringify_err()?;
     let manager = CoreManager::global();
     let _lifecycle = manager.lifecycle_lock.lock().await;
     if matches!(
@@ -29,6 +30,7 @@ pub async fn install_service() -> CmdResult {
 
 #[tauri::command]
 pub async fn uninstall_service() -> CmdResult {
+    crate::core::service::ensure_compatible_service().stringify_err()?;
     CoreManager::global()
         .uninstall_service_and_start_sidecar()
         .await

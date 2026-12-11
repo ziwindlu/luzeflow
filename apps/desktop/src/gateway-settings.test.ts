@@ -240,39 +240,53 @@ describe("gateway screen", () => {
   it("defaults a missing recovery flag to false for reads and writes", async () => {
     const legacy: Partial<GatewayStatus> = { ...stopped };
     delete legacy.recoveryRequired;
-    vi.mocked(invoke).mockResolvedValueOnce(legacy).mockResolvedValueOnce(legacy);
+    vi.mocked(invoke)
+      .mockResolvedValueOnce(legacy)
+      .mockResolvedValueOnce(legacy);
     expect(await readGateway()).toEqual(stopped);
     expect(await updateGateway(gatewayStopSettings(stopped))).toEqual(stopped);
   });
 
-  it.each([false, true])("prioritizes pending cleanup when enabled is %s", async (enabled) => {
-    const pending = {
-      ...running,
-      enabled,
-      recoveryRequired: true,
-      message: "上次清理留下 VLAN 接口。",
-      helperReady: false,
-      interfaces: [],
-    };
-    const draft = { ...gatewayDraftFromStatus(stopped), dnsServer: "invalid" };
-    const markup = renderGateway({ status: pending, draft });
-    expect(markup).toContain("待清理");
-    expect(markup).toContain(pending.message);
-    expect(markup).toMatch(/<button(?![^>]*disabled)[^>]*>重试清理<\/button>/);
-    expect(markup).not.toMatch(/>启用网关<\/button>/);
-    expect(markup).toMatch(/id="gateway-dns"[^>]*value="invalid"/);
+  it.each([false, true])(
+    "prioritizes pending cleanup when enabled is %s",
+    async (enabled) => {
+      const pending = {
+        ...running,
+        enabled,
+        recoveryRequired: true,
+        message: "上次清理留下 VLAN 接口。",
+        helperReady: false,
+        interfaces: [],
+      };
+      const draft = {
+        ...gatewayDraftFromStatus(stopped),
+        dnsServer: "invalid",
+      };
+      const markup = renderGateway({ status: pending, draft });
+      expect(markup).toContain("待清理");
+      expect(markup).toContain(pending.message);
+      expect(markup).toMatch(
+        /<button(?![^>]*disabled)[^>]*>重试清理<\/button>/,
+      );
+      expect(markup).not.toMatch(/>启用网关<\/button>/);
+      expect(markup).toMatch(/id="gateway-dns"[^>]*value="invalid"/);
 
-    const retry = gatewayStopSettings(pending);
-    vi.mocked(invoke).mockResolvedValueOnce(pending).mockResolvedValueOnce(stopped);
-    expect(gatewayApplyError(await updateGateway(retry), retry)).toBe(pending.message);
-    expect(invoke).toHaveBeenLastCalledWith("gateway", {
-      settings: { ...vlanSettings, enabled: false },
-    });
-    expect(gatewayApplyError(await updateGateway(retry), retry)).toBeNull();
-    expect(renderGateway({ status: stopped, draft })).toMatch(
-      /id="gateway-dns"[^>]*value="invalid"/,
-    );
-  });
+      const retry = gatewayStopSettings(pending);
+      vi.mocked(invoke)
+        .mockResolvedValueOnce(pending)
+        .mockResolvedValueOnce(stopped);
+      expect(gatewayApplyError(await updateGateway(retry), retry)).toBe(
+        pending.message,
+      );
+      expect(invoke).toHaveBeenLastCalledWith("gateway", {
+        settings: { ...vlanSettings, enabled: false },
+      });
+      expect(gatewayApplyError(await updateGateway(retry), retry)).toBeNull();
+      expect(renderGateway({ status: stopped, draft })).toMatch(
+        /id="gateway-dns"[^>]*value="invalid"/,
+      );
+    },
+  );
 
   it("confirms the configuration returned by an explicit start and reports a failed stop", async () => {
     vi.mocked(invoke).mockResolvedValueOnce(running);

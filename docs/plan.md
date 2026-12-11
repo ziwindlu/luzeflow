@@ -1,11 +1,10 @@
 # Luzeflow 执行与验证计划
 
-现有 macOS 桌面工作台覆盖订阅、规则、出口、内核日志和已安装 Tailscale 客户端的出口管理。系统代理和增强模式（TUN）分别由 P05 和 P06 交付。进入各自功能阶段后，按下方顺序集成和验收。独立写集可以并行。
+## 当前桌面主线
 
-产品合同：[prd/README.md](prd/README.md)  
-工程合同：[spec/README.md](spec/README.md)
+`apps/verge` 基于 Clash Verge Rev 构建。系统路由表见 [P21](spec/P21-system-routes.md)，Tailscale 见 [P16](spec/P16-tailscale-exit.md)，多级代理见 [P22](spec/P22-proxy-chains.md)。自定义规则沿用上游的订阅附加规则文件，个人网关沿用 P09、P19 和 P20 的助手与协议。`make preview-app` 打包该 fork。
 
-每完成一切片：先跑该切片的自动化验证，再 `make ci`。`make ci` 红则不得进入下一切片。CI 从不跑 `make refs`、不下载 sidecar、不打 `.app`。
+`make verge-web`、`make verge-test` 和 `make verge-rust-test` 验证新桌面。网关的双网卡、VLAN、出口与回收验收继续使用下方真实设备矩阵。以下里程碑记录原工作台的需求和依赖。
 
 ## 桌面规则改版（P17）
 

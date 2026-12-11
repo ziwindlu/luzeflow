@@ -68,9 +68,8 @@ const actions = {
 export function App() {
   const [section, setSection] = useState<Section>("overview");
   const [ruleDraft, setRuleDraft] = useState<RuleDraft | null>(null);
-  const [pendingSwitch, setPendingSwitch] = useState<NetworkSwitchAction | null>(
-    null,
-  );
+  const [pendingSwitch, setPendingSwitch] =
+    useState<NetworkSwitchAction | null>(null);
   const [gatewayDraft, setGatewayDraft] = useState<GatewayDraft | null>(null);
   const main = useRef<HTMLElement>(null);
   const isTailscale = section === "tailscale";
@@ -87,7 +86,10 @@ export function App() {
   const active = isGateway ? gateway : isTailscale ? tailscale : workbench;
   const { data: snapshot, error, busy } = workbench.state;
   const available =
-    snapshot !== null && error === null && busy === null && pendingSwitch === null;
+    snapshot !== null &&
+    error === null &&
+    busy === null &&
+    pendingSwitch === null;
   const status = error
     ? "连接已中断"
     : snapshot
@@ -103,7 +105,10 @@ export function App() {
   }
 
   const submit: SubmitWorkbench = (operation) => {
-    if (operation.action === "setSystemProxy" || operation.action === "setTun") {
+    if (
+      operation.action === "setSystemProxy" ||
+      operation.action === "setTun"
+    ) {
       setPendingSwitch(operation.action);
       return applyNetworkSwitch(workbench.resource, operation).finally(() =>
         setPendingSwitch(null),

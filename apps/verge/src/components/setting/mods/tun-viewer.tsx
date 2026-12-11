@@ -43,7 +43,7 @@ export function TunViewer({ ref }: { ref?: Ref<DialogRef> }) {
   const [open, setOpen] = useState(false)
   const [values, setValues] = useState({
     stack: 'mixed',
-    device: OS === 'macos' ? 'utun1024' : 'Mihomo',
+    device: OS === 'macos' ? 'utun1024' : 'Luzeflow',
     autoRoute: true,
     routeExcludeAddress: '',
     autoRedirect: false,
@@ -73,7 +73,7 @@ export function TunViewer({ ref }: { ref?: Ref<DialogRef> }) {
         OS === 'linux' ? (nextAutoRoute ? rawAutoRedirect : false) : false
       setValues({
         stack: clash?.tun.stack ?? 'gvisor',
-        device: clash?.tun.device ?? (OS === 'macos' ? 'utun1024' : 'Mihomo'),
+        device: clash?.tun.device ?? (OS === 'macos' ? 'utun1024' : 'Luzeflow'),
         autoRoute: nextAutoRoute,
         routeExcludeAddress: (clash?.tun['route-exclude-address'] ?? []).join(
           ',',
@@ -105,7 +105,7 @@ export function TunViewer({ ref }: { ref?: Ref<DialogRef> }) {
           values.device === ''
             ? OS === 'macos'
               ? 'utun1024'
-              : 'Mihomo'
+              : 'Luzeflow'
             : values.device,
         'auto-route': values.autoRoute,
         'route-exclude-address': routeExcludeAddress,
@@ -149,7 +149,7 @@ export function TunViewer({ ref }: { ref?: Ref<DialogRef> }) {
             onClick={async () => {
               const tun: IConfigData['tun'] = {
                 stack: 'gvisor',
-                device: OS === 'macos' ? 'utun1024' : 'Mihomo',
+                device: OS === 'macos' ? 'utun1024' : 'Luzeflow',
                 'auto-route': true,
                 ...(OS === 'linux'
                   ? {
@@ -164,7 +164,7 @@ export function TunViewer({ ref }: { ref?: Ref<DialogRef> }) {
               }
               setValues({
                 stack: 'gvisor',
-                device: OS === 'macos' ? 'utun1024' : 'Mihomo',
+                device: OS === 'macos' ? 'utun1024' : 'Luzeflow',
                 autoRoute: true,
                 routeExcludeAddress: '',
                 autoRedirect: false,
@@ -218,7 +218,7 @@ export function TunViewer({ ref }: { ref?: Ref<DialogRef> }) {
             spellCheck="false"
             sx={{ width: 250 }}
             value={values.device}
-            placeholder="Mihomo"
+            placeholder={OS === 'macos' ? 'utun1024' : 'Luzeflow'}
             onChange={(e) =>
               setValues((v) => ({ ...v, device: e.target.value }))
             }

@@ -11,13 +11,19 @@ impl Workbench {
     async fn require_listener(&mut self) -> Result<u16, NetworkError> {
         let port = self.current()?.prepared.mixed_port;
         if !self.kernel.is_running() || !self.kernel.listeners_ready().await {
-            return Err(NetworkError::kernel("请先启动 Clash Meta 内核，等待本地代理端口就绪。"));
+            return Err(NetworkError::kernel(
+                "请先启动 Clash Meta 内核，等待本地代理端口就绪。",
+            ));
         }
         Ok(port)
     }
 
     pub(super) async fn set_system_proxy(&mut self, enabled: bool) -> Result<(), NetworkError> {
-        let port = if enabled { self.require_listener().await? } else { 0 };
+        let port = if enabled {
+            self.require_listener().await?
+        } else {
+            0
+        };
         self.network.request(Command::Status).await?;
         let operation = if enabled {
             Command::EnableProxy(port)
@@ -33,7 +39,10 @@ impl Workbench {
         if let Err(error) = persisted {
             if enabled {
                 if let Err(restore) = self.network.request(Command::DisableProxy).await {
-                    return Err(NetworkError::failed(format!("{error}。{}", restore.message)));
+                    return Err(NetworkError::failed(format!(
+                        "{error}。{}",
+                        restore.message
+                    )));
                 }
             }
             return Err(NetworkError::failed(error));
@@ -72,7 +81,10 @@ impl Workbench {
     }
 
     async fn enable_tunnel(&mut self) -> Result<(), NetworkError> {
-        let tunnel = self.network.request(Command::PrepareTun).await?
+        let tunnel = self
+            .network
+            .request(Command::PrepareTun)
+            .await?
             .ok_or_else(|| NetworkError::failed("网络助手未能交接 TUN 设备。"))?;
         self.kernel.stop().await.map_err(NetworkError::kernel)?;
         self.network.tun_kernel = true;
@@ -95,9 +107,13 @@ impl Workbench {
             )
             .await
             .map_err(NetworkError::kernel)?;
-        restore_selections(&self.kernel, prepared).await.map_err(NetworkError::kernel)?;
+        restore_selections(&self.kernel, prepared)
+            .await
+            .map_err(NetworkError::kernel)?;
         if !self.kernel.tun_ready().await {
-            return Err(NetworkError::kernel("Clash Meta 内核未接管已授权的 TUN 设备。"));
+            return Err(NetworkError::kernel(
+                "Clash Meta 内核未接管已授权的 TUN 设备。",
+            ));
         }
         Ok(())
     }
@@ -135,13 +151,18 @@ impl Workbench {
 
     pub(super) async fn stop(&mut self) -> Result<(), String> {
         if self.network.proxy.state != State::Off {
-            self.network.request(Command::DisableProxy).await.map_err(|error| error.message)?;
+            self.network
+                .request(Command::DisableProxy)
+                .await
+                .map_err(|error| error.message)?;
             if self.network.proxy.state != State::Off {
                 return Err("系统代理尚待恢复。".into());
             }
         }
         if self.network.tun_kernel || self.network.tun.state != State::Off {
-            self.stop_tunnel(false).await.map_err(|error| error.message)?;
+            self.stop_tunnel(false)
+                .await
+                .map_err(|error| error.message)?;
         }
         self.kernel.stop().await?;
         self.persist_modes()
@@ -169,7 +190,12 @@ impl Workbench {
         if self.network.tun_kernel
             && (self.network.tun.state != State::On || !listener || !self.kernel.tun_ready().await)
         {
-            let reason = self.network.tun.message.clone().unwrap_or_else(|| "增强模式设备或路由已变化。".into());
+            let reason = self
+                .network
+                .tun
+                .message
+                .clone()
+                .unwrap_or_else(|| "增强模式设备或路由已变化。".into());
             match self.stop_tunnel(running).await {
                 Ok(()) => self.last_error = Some(reason),
                 Err(error) => self.last_error = Some(format!("{reason} {}", error.message)),

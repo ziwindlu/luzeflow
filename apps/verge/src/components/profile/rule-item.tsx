@@ -1,5 +1,6 @@
 import {
   DeleteForeverRounded,
+  EditOutlined,
   UndoRounded,
   VerticalAlignBottomRounded,
   VerticalAlignTopRounded,
@@ -17,12 +18,13 @@ interface Props {
   type: 'prepend' | 'original' | 'delete' | 'append'
   ruleRaw: string
   onDelete: () => void
+  onEdit?: () => void
   onPrepend?: () => void
   onAppend?: () => void
 }
 
 export const RuleItem = (props: Props) => {
-  const { type, ruleRaw, onDelete, onPrepend, onAppend } = props
+  const { type, ruleRaw, onDelete, onEdit, onPrepend, onAppend } = props
   const isSortable = type === 'prepend' || type === 'append'
   const rule = ruleRaw.replace(',no-resolve', '')
 
@@ -86,17 +88,25 @@ export const RuleItem = (props: Props) => {
           },
         }}
       />
+      {onEdit && (
+        <IconButton onClick={onEdit} aria-label="编辑规则" title="编辑规则">
+          <EditOutlined />
+        </IconButton>
+      )}
       {type === 'prepend' && (
-        <IconButton onClick={onAppend}>
+        <IconButton onClick={onAppend} aria-label="移到后置规则">
           <VerticalAlignBottomRounded />
         </IconButton>
       )}
       {type === 'append' && (
-        <IconButton onClick={onPrepend}>
+        <IconButton onClick={onPrepend} aria-label="移到前置规则">
           <VerticalAlignTopRounded />
         </IconButton>
       )}
-      <IconButton onClick={onDelete}>
+      <IconButton
+        onClick={onDelete}
+        aria-label={type === 'delete' ? '恢复规则' : '删除规则'}
+      >
         {type === 'delete' ? <UndoRounded /> : <DeleteForeverRounded />}
       </IconButton>
     </ListItem>
