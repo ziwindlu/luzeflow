@@ -1,0 +1,16 @@
+{
+  "name": "luzeflow",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Luzeflow workspace (docs and engineering scaffold)",
+  "license": "GPL-3.0-only",
+  "packageManager": "pnpm@11.19.0",
+  "scripts": {
+    "test": "pnpm --filter @luzeflow/desktop test",
+    "lint": "biome check apps/desktop && redocly lint docs/openapi/luzeflow.yaml"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.5.12",
+    "@redocly/cli": "2.51.2"
+  }
+}

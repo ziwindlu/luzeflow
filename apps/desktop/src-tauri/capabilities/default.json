@@ -1,0 +1,6 @@
+{
+  "identifier": "default",
+  "description": "Empty desktop shell capabilities",
+  "windows": ["main"],
+  "permissions": ["core:default"]
+}

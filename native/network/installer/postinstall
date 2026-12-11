@@ -1,0 +1,4 @@
+#!/bin/sh
+set -eu
+test "$3" = /
+/bin/launchctl bootstrap system /Library/LaunchDaemons/dev.luzeflow.network.plist

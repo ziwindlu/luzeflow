@@ -1,0 +1,715 @@
+openapi: 3.1.0
+info:
+  title: Luzeflow Control Plane
+  summary: Local control API for Luzeflow
+  description: |
+    Local control contract at 127.0.0.1:9780. The bundled desktop daemon
+    authenticates every request with a desktop session token. Workbench
+    changes go through /workbench so the daemon can validate and update
+    the active Clash Meta kernel before confirming persisted changes.
+  version: 0.1.0
+  license:
+    name: GPL-3.0-only
+    identifier: GPL-3.0-only
+servers:
+  - url: http://127.0.0.1:9780
+    description: Local control plane
+security: []
+tags:
+  - name: health
+    description: Process liveness
+  - name: version
+    description: Control-plane and Clash Meta sidecar versions
+  - name: config
+    description: Overlay-aware configuration
+  - name: inspect
+    description: Authorized HTTPS inspection settings
+  - name: gateway
+    description: Dedicated LAN IPv4 gateway status and settings
+  - name: workbench
+    description: Desktop profile, routing, DNS, system proxy, TUN, kernel lifecycle and logs
+paths:
+  /workbench:
+    get:
+      tags: [workbench]
+      operationId: getWorkbench
+      summary: Read the desktop workbench
+      security:
+        - desktopSession: []
+      responses:
+        "200":
+          description: Active profile, routing, DNS, system proxy and TUN readback, and recent logs
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WorkbenchSnapshot"
+        "401":
+          description: Missing or invalid desktop session token
+    post:
+      tags: [workbench]
+      operationId: updateWorkbench
+      summary: Apply a desktop workbench action
+      security:
+        - desktopSession: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/WorkbenchAction"
+      responses:
+        "200":
+          description: Updated workbench snapshot
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WorkbenchSnapshot"
+        "400":
+          description: Invalid action format or parameters, including a stale custom rules edit
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WorkbenchError"
+                properties:
+                  code: { const: invalid_request }
+        "401":
+          description: Missing or invalid desktop session token
+        "409":
+          description: The kernel is unavailable or the requested change conflicts with existing network settings, such as Tailscale routes or DNS. Read the snapshot for recovery details.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WorkbenchError"
+                required: [code]
+                properties:
+                  code: { enum: [kernel_unavailable, network_conflict] }
+        "413":
+          description: Request body exceeded its size limit
+        "502":
+          description: A privileged network operation or its verification failed (helper_failed). Read the snapshot to check whether recovery is required.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WorkbenchError"
+                required: [code]
+                properties:
+                  code: { const: helper_failed }
+        "503":
+          description: The helper required to enable or recover system proxy or TUN is unavailable (helper_unavailable). If missing, complete the desktop app's helper installation and retry.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WorkbenchError"
+                required: [code]
+                properties:
+                  code: { const: helper_unavailable }
+  /health:
+    get:
+      tags: [health]
+      operationId: getHealth
+      summary: Liveness probe
+      responses:
+        "200":
+          description: Process is up
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthStatus"
+  /version:
+    get:
+      tags: [version]
+      operationId: getVersion
+      summary: Control-plane and kernel version
+      responses:
+        "200":
+          description: Version payload
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VersionInfo"
+  /config:
+    get:
+      tags: [config]
+      operationId: getConfig
+      summary: Overlay-aware runtime config view
+      responses:
+        "200":
+          description: Current overlay and derived ports
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ConfigView"
+    put:
+      tags: [config]
+      operationId: putConfig
+      summary: Replace overlay fields
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ConfigUpdate"
+      responses:
+        "200":
+          description: Updated overlay
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ConfigView"
+        "400":
+          description: Invalid overlay
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /inspect:
+    get:
+      tags: [inspect]
+      operationId: getInspect
+      summary: Authorized HTTPS inspection settings
+      responses:
+        "200":
+          description: Inspection state
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InspectSettings"
+    put:
+      tags: [inspect]
+      operationId: putInspect
+      summary: Update inspection settings
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/InspectSettings"
+      responses:
+        "200":
+          description: Updated inspection settings
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InspectSettings"
+        "400":
+          description: Invalid inspection settings
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /gateway:
+    get:
+      tags: [gateway]
+      operationId: getGateway
+      summary: Read the desktop gateway status
+      security:
+        - desktopSession: []
+      responses:
+        "200":
+          description: Current session and recovery status. A missing helper is reported with helperReady set to false.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GatewayStatus"
+        "401":
+          description: Missing or invalid desktop session token
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          description: Gateway preferences could not be read
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+    put:
+      tags: [gateway]
+      operationId: putGateway
+      summary: Update gateway settings
+      description: >
+        Enable or stop the gateway for this desktop session. When recoveryRequired
+        is true, submit the settings with enabled set to false to retry cleanup,
+        even when the reported enabled value is already false.
+      security:
+        - desktopSession: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GatewaySettings"
+      responses:
+        "200":
+          description: Updated gateway status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GatewayStatus"
+        "400":
+          description: Invalid request fields, including malformed interface names, VLAN tags, DNS or Tailscale addresses
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          description: Missing or invalid desktop session token
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: Stop the active gateway before changing its settings
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          description: Gateway preferences could not be read or saved
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "502":
+          description: Helper preflight rejected an unavailable or ineligible interface, a network conflict was detected, or the gateway operation failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "503":
+          description: Gateway helper unavailable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+components:
+  securitySchemes:
+    desktopSession:
+      type: http
+      scheme: bearer
+      description: Random token shared across the desktop session over process stdin
+  schemas:
+    WorkbenchAction:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [action, name, yaml]
+          properties:
+            action: { const: importFile }
+            name: { type: string }
+            yaml: { type: string, description: Original UTF-8 Clash YAML with an 8 MiB limit }
+        - type: object
+          additionalProperties: false
+          required: [action, url]
+          properties:
+            action: { const: importUrl }
+            url: { type: string, description: HTTP or HTTPS subscription URL }
+        - type: object
+          additionalProperties: false
+          required: [action, rules]
+          properties:
+            action: { const: saveRules }
+            rules: { type: array, items: { type: string }, description: Legacy replacement for the subscription rule list }
+        - type: object
+          additionalProperties: false
+          required: [action, rules, expectedRules]
+          properties:
+            action: { const: saveUserRules }
+            rules:
+              type: array
+              items: { type: string }
+              description: Replace the ordered custom rule list. An empty list clears it.
+            expectedRules:
+              type: array
+              items: { type: string }
+              description: Custom rules as seen when the edit started. A stale list is rejected.
+        - type: object
+          additionalProperties: false
+          required: [action, mode]
+          properties:
+            action: { const: setMode }
+            mode: { type: string, enum: [rule, global, direct] }
+        - type: object
+          additionalProperties: false
+          required: [action, enabled]
+          properties:
+            action: { type: string, enum: [setSystemProxy, setTun] }
+            enabled:
+              type: boolean
+              description: Enable only the selected feature after verifying kernel readiness. False requests restoration and retries outstanding recovery even when the kernel has stopped.
+        - type: object
+          additionalProperties: false
+          required: [action, config]
+          properties:
+            action: { const: saveDns }
+            config:
+              $ref: "#/components/schemas/DnsConfig"
+        - type: object
+          additionalProperties: false
+          required: [action]
+          properties:
+            action: { const: useProfileDns, description: Resume inherited DNS and keep the saved custom settings. }
+        - type: object
+          additionalProperties: false
+          required: [action]
+          properties:
+            action: { const: useCustomDns, description: Reapply the last saved custom DNS settings. Requires a saved configuration. }
+        - type: object
+          additionalProperties: false
+          required: [action, group, node]
+          properties:
+            action: { const: selectProxy }
+            group: { type: string }
+            node: { type: string }
+        - type: object
+          additionalProperties: false
+          required: [action]
+          properties:
+            action: { type: string, enum: [refresh, start, stop, resetRules] }
+    WorkbenchSnapshot:
+      type: object
+      required:
+        [profile, running, mixedPort, systemProxy, tun, mode, proxyCount, groups, rules, rulesOverridden, userRules, subscriptionRules, dns, logs, lastError]
+      properties:
+        profile:
+          type: [object, "null"]
+          required: [name, kind, canRefresh]
+          properties:
+            name: { type: string }
+            kind: { type: string, enum: [file, url] }
+            canRefresh: { type: boolean }
+        running: { type: boolean }
+        mixedPort: { type: integer, minimum: 1, maximum: 65535 }
+        systemProxy:
+          $ref: "#/components/schemas/NetworkSwitchStatus"
+          description: Readback of this session's HTTP and HTTPS proxy settings on the active macOS service.
+        tun:
+          $ref: "#/components/schemas/NetworkSwitchStatus"
+          description: Readback of this session's TUN device, effective routes and DNS.
+        mode: { type: string, enum: [rule, global, direct] }
+        proxyCount: { type: integer, minimum: 0 }
+        groups:
+          type: array
+          items:
+            type: object
+            required: [name, kind, selected, options, selectable]
+            properties:
+              name: { type: string }
+              kind: { type: string }
+              selected: { type: [string, "null"] }
+              options: { type: array, items: { type: string } }
+              selectable: { type: boolean }
+        rules:
+          type: array
+          items: { type: string }
+          description: Effective order. Custom rules precede the legacy replacement if set, or the subscription rules otherwise.
+        rulesOverridden:
+          type: boolean
+          description: A legacy full replacement of the subscription rule list is active.
+        userRules:
+          type: array
+          items: { type: string }
+          description: Custom rules stored in the local overlay in priority order.
+        subscriptionRules:
+          type: array
+          items: { type: string }
+          description: Read-only rules from the original subscription.
+        dns:
+          anyOf:
+            - $ref: "#/components/schemas/DnsView"
+            - type: "null"
+        logs:
+          type: array
+          items:
+            type: object
+            required: [id, time, level, message]
+            properties:
+              id: { type: integer }
+              time: { type: integer, description: Unix epoch time in milliseconds }
+              level: { type: string }
+              message: { type: string }
+        lastError: { type: [string, "null"] }
+    NetworkSwitchStatus:
+      type: object
+      additionalProperties: false
+      required: [state, message]
+      properties:
+        state:
+          type: string
+          enum: ["off", "on", recoveryRequired]
+          default: "off"
+          description: Off in a clean session or after confirmed recovery. On requires verified activation. RecoveryRequired means ownership or restoration still needs verification.
+        message:
+          type: [string, "null"]
+          description: Reason for the current state, including authorization, conflict or recovery details when applicable.
+    WorkbenchError:
+      type: object
+      additionalProperties: false
+      required: [message]
+      properties:
+        code: { type: string }
+        message: { type: string }
+    DnsView:
+      type: object
+      additionalProperties: false
+      required: [source, inherited, custom]
+      properties:
+        source:
+          type: string
+          enum: [subscription, overlay, custom]
+          description: Active configuration source. Overlay means pre-existing native DNS or Hosts fields.
+        inherited:
+          $ref: "#/components/schemas/DnsConfig"
+        custom:
+          anyOf:
+            - $ref: "#/components/schemas/DnsConfig"
+            - type: "null"
+    DnsConfig:
+      type: object
+      additionalProperties: false
+      description: Clash Meta resolver settings for the local workbench.
+      required:
+        [enabled, mode, ipv6, nameservers, bootstrapNameservers, proxyNameservers, directNameservers,
+         fallbackNameservers, respectRules, directFollowPolicy, useHosts, useSystemHosts, fakeIpRange,
+         fakeIpRange6, fakeIpFilterMode, fakeIpFilter, policies, hosts]
+      properties:
+        enabled: { type: boolean, description: Enable the kernel resolver. }
+        mode: { type: string, enum: [redir-host, fake-ip, normal], description: Existing profiles may use the native normal mode. }
+        ipv6: { type: boolean }
+        nameservers: { type: array, items: { type: string } }
+        bootstrapNameservers: { type: array, items: { type: string } }
+        proxyNameservers: { type: array, items: { type: string } }
+        directNameservers: { type: array, items: { type: string } }
+        fallbackNameservers: { type: array, items: { type: string } }
+        respectRules: { type: boolean }
+        directFollowPolicy: { type: boolean }
+        useHosts: { type: boolean }
+        useSystemHosts: { type: boolean }
+        fakeIpRange: { type: string }
+        fakeIpRange6: { type: string }
+        fakeIpFilterMode: { type: string, enum: [blacklist, whitelist, rule] }
+        fakeIpFilter: { type: array, items: { type: string } }
+        policies:
+          type: array
+          items:
+            $ref: "#/components/schemas/DnsRecord"
+          description: Domain rules and their resolvers in matching order.
+        hosts:
+          type: array
+          items:
+            $ref: "#/components/schemas/DnsRecord"
+          description: Static Hosts records.
+    DnsRecord:
+      type: object
+      additionalProperties: false
+      required: [domain, values]
+      properties:
+        domain: { type: string }
+        values:
+          type: array
+          items: { type: string }
+          minItems: 1
+    HealthStatus:
+      type: object
+      additionalProperties: false
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [ok]
+    VersionInfo:
+      type: object
+      additionalProperties: false
+      required: [luzeflow, kernel]
+      properties:
+        luzeflow:
+          type: string
+          example: 0.1.0
+        kernel:
+          type: string
+          description: Clash Meta sidecar version string
+          example: Clash Meta
+    ConfigView:
+      type: object
+      additionalProperties: false
+      required: [mixedPort, kernelApiPort, inspectPort, overlay]
+      properties:
+        mixedPort:
+          type: integer
+          minimum: 1
+          maximum: 65535
+          default: 7890
+        kernelApiPort:
+          type: integer
+          minimum: 1
+          maximum: 65535
+          default: 9090
+        inspectPort:
+          type: integer
+          minimum: 1
+          maximum: 65535
+          default: 9782
+        overlay:
+          type: object
+          additionalProperties: true
+    ConfigUpdate:
+      type: object
+      additionalProperties: false
+      required: [overlay]
+      properties:
+        overlay:
+          type: object
+          additionalProperties: true
+    InspectSettings:
+      type: object
+      additionalProperties: false
+      required: [enabled, listenPort, allowedHosts]
+      properties:
+        enabled:
+          type: boolean
+          default: false
+        listenPort:
+          type: integer
+          minimum: 1
+          maximum: 65535
+          default: 9782
+        allowedHosts:
+          type: array
+          items:
+            type: string
+          default: []
+          description: Empty list means no host is decrypted.
+    GatewaySettings:
+      type: object
+      additionalProperties: false
+      required: [enabled, interfaceName, subnet]
+      allOf:
+        - if:
+            properties:
+              enabled: { const: true }
+          then:
+            properties:
+              interfaceName: { minLength: 1 }
+        - if:
+            required: [vlanId]
+            properties:
+              vlanId: { type: integer }
+          then:
+            properties:
+              interfaceName: { pattern: '^en[0-9]+$' }
+        - if:
+            required: [egress]
+            properties:
+              enabled: { const: true }
+              egress: { const: tailscale }
+          then:
+            required: [tailscaleIp]
+            properties:
+              tailscaleIp: { type: string }
+          else:
+            properties:
+              tailscaleIp: { type: "null" }
+      properties:
+        enabled:
+          type: boolean
+          default: false
+        interfaceName:
+          type: string
+          maxLength: 15
+          pattern: '^((en|vlan)[0-9]+)?$'
+          description: Selected existing Ethernet or VLAN interface, or the Ethernet parent when creating a VLAN.
+        subnet:
+          type: string
+          const: 192.168.55.0/24
+          default: 192.168.55.0/24
+        vlanId:
+          type: [integer, "null"]
+          minimum: 1
+          maximum: 4094
+          default: null
+          description: Tag for a new 802.1Q interface. A null or omitted value uses the selected existing interface directly.
+        egress:
+          type: string
+          enum: [internet, tailscale]
+          default: internet
+          description: >
+            Use the IPv4 uplink selected by system routing or verify the current
+            Tailscale exit and its tunnel. PF drops gateway traffic routed to
+            another interface. Replacing the selected Tailscale exit stops the gateway.
+        dnsServer:
+          type: string
+          format: ipv4
+          default: 1.1.1.1
+          not:
+            pattern: '^(0\.|127\.|169\.254\.|192\.168\.55\.|22[4-9]\.|2[3-5][0-9]\.)'
+          description: One IPv4 DNS server advertised by DHCP. Its route must use the selected uplink.
+        tailscaleIp:
+          type: [string, "null"]
+          format: ipv4
+          pattern: '^100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.'
+          description: The Mac's own Tailscale IPv4 in 100.64.0.0/10. Required for Tailscale enable. Otherwise omit or use null.
+    GatewayStatus:
+      type: object
+      additionalProperties: false
+      required: [enabled, interfaceName, subnet, vlanId, egress, dnsServer, helperReady, recoveryRequired, interfaces, activeInterface, egressInterface, message]
+      properties:
+        enabled:
+          type: boolean
+          default: false
+          description: Whether the gateway is confirmed active for the current desktop session.
+        interfaceName:
+          type: string
+          default: ""
+          description: Configured Ethernet or existing VLAN interface, or the Ethernet parent selected for VLAN creation.
+        subnet:
+          type: string
+          const: 192.168.55.0/24
+          default: 192.168.55.0/24
+        vlanId:
+          type: [integer, "null"]
+          minimum: 1
+          maximum: 4094
+          default: null
+        egress:
+          type: string
+          enum: [internet, tailscale]
+          default: internet
+        dnsServer:
+          type: string
+          format: ipv4
+          default: 1.1.1.1
+        helperReady:
+          type: boolean
+          description: Whether this desktop session can reach and authenticate to the gateway helper.
+        recoveryRequired:
+          type: boolean
+          description: Pending gateway cleanup. When true, retry PUT /gateway with enabled set to false even if enabled is already false.
+        interfaces:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [name, label, dedicated, supportsVlan]
+            properties:
+              name: { type: string }
+              label: { type: string }
+              dedicated:
+                type: boolean
+                description: Eligible for direct LAN use with no IPv4 addresses or only link-local IPv4 addresses. Existing link-local addresses are preserved.
+              supportsVlan: { type: boolean, description: Eligible as a VLAN parent. }
+        activeInterface:
+          type: [string, "null"]
+          description: Actual LAN interface in use, including the virtual interface for a VLAN. Null when inactive.
+        egressInterface:
+          type: [string, "null"]
+          description: Confirmed IPv4 egress interface in use. Null when no usable forwarding path is active.
+        message:
+          type: [string, "null"]
+          description: Current status or failure detail. Null when there is no message.
+    Error:
+      type: object
+      additionalProperties: false
+      required: [message]
+      properties:
+        message:
+          type: string

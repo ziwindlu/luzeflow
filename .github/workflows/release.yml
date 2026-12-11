@@ -1,0 +1,14 @@
+name: Release
+
+on:
+  workflow_dispatch:
+
+jobs:
+  placeholder:
+    runs-on: macos-latest
+    steps:
+      - name: v1 placeholder
+        run: |
+          echo "Release packaging is deferred until v1."
+          echo "Then this workflow will build a macOS universal .app and notarize it."
+          echo "Do not download Clash Meta sidecars or clone third_party references here yet."

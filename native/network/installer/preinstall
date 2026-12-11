@@ -1,0 +1,9 @@
+#!/bin/sh
+set -eu
+test "$3" = /
+if /bin/launchctl print system/dev.luzeflow.network >/dev/null 2>&1; then
+    /bin/launchctl bootout system/dev.luzeflow.network
+fi
+if test -x /Library/PrivilegedHelperTools/dev.luzeflow.network; then
+    /Library/PrivilegedHelperTools/dev.luzeflow.network --recover
+fi

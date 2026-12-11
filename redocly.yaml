@@ -1,0 +1,11 @@
+extends:
+  - recommended
+
+rules:
+  info-license: warn
+  operation-4xx-response: off
+  operation-operationId: error
+  no-ambiguous-paths: error
+  no-unused-components: error
+  security-defined: off
+  tag-description: warn

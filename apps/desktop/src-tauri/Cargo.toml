@@ -1,0 +1,25 @@
+[package]
+name = "luzeflow-desktop"
+version = "0.1.0"
+description = "Luzeflow macOS proxy workbench"
+authors = ["Luzeflow"]
+edition = "2021"
+license = "GPL-3.0-only"
+publish = false
+
+[lib]
+name = "luzeflow_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+luzeflow-tailscale = { path = "../../../crates/luzeflow-tailscale" }
+reqwest = { version = "0.12", default-features = false, features = ["json"] }
+tauri = { version = "2", features = [] }
+serde_json = "1"
+tokio = { version = "1", features = ["process", "io-util", "sync", "time"] }
+uuid = { version = "1", features = ["v4"] }
+
+[workspace]

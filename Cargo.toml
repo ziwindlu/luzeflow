@@ -1,0 +1,27 @@
+[workspace]
+resolver = "2"
+members = ["crates/luzeflow-core", "crates/luzeflow-cli", "crates/luzeflow-tailscale", "crates/luzeflowd"]
+default-members = ["crates/luzeflow-core", "crates/luzeflow-cli", "crates/luzeflow-tailscale", "crates/luzeflowd"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-only"
+rust-version = "1.80"
+publish = false
+
+[workspace.dependencies]
+axum = "0.7"
+indexmap = { version = "2", features = ["serde"] }
+luzeflow-core = { path = "crates/luzeflow-core" }
+luzeflow-tailscale = { path = "crates/luzeflow-tailscale" }
+regex = "1"
+reqwest = { version = "0.12", default-features = false, features = ["json"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_yaml_ng = "0.10"
+sha2 = "0.10"
+tempfile = "3"
+thiserror = "2"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "fs", "process", "io-util", "sync", "time"] }
+uuid = { version = "1", features = ["v4"] }
