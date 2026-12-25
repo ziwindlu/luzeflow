@@ -228,7 +228,7 @@ paths:
       operationId: putGateway
       summary: Update gateway settings
       description: >
-        Enable or stop the gateway for this desktop session. When recoveryRequired
+        Enable or stop the gateway. The default lifetime is the desktop session. When recoveryRequired
         is true, submit the settings with enabled set to false to retry cleanup,
         even when the reported enabled value is already false.
       security:
@@ -579,11 +579,47 @@ components:
             type: string
           default: []
           description: Empty list means no host is decrypted.
+    GatewayLan:
+      type: object
+      description: Opt in to v2 with a private IPv4 /24. Port numbers refer to loopback services on the gateway Mac.
+      additionalProperties: false
+      required: [poolStart, poolEnd, leaseHours]
+      properties:
+        poolStart: {type: integer, minimum: 2, maximum: 254}
+        poolEnd: {type: integer, minimum: 2, maximum: 254}
+        leaseHours: {type: integer, minimum: 1, maximum: 24}
+        searchDomain: {type: string, maxLength: 120, default: ""}
+        tailnetPort: {type: [integer, "null"], minimum: 1024, maximum: 65535, description: SOCKS5 for 100.64.0.0/10.}
+        publicPort: {type: [integer, "null"], minimum: 1024, maximum: 65535, description: SOCKS5 for public IPv4 and Fake-IP.}
+        dnsPort: {type: [integer, "null"], minimum: 1024, maximum: 65535, description: Local DNS service. Set dnsServer to the LAN gateway address.}
+        alwaysOn: {type: boolean, default: false, description: Persist the running configuration in the installed gateway helper until explicitly stopped.}
     GatewaySettings:
       type: object
       additionalProperties: false
       required: [enabled, interfaceName, subnet]
       allOf:
+        - if:
+            not:
+              required: [lan]
+              properties:
+                lan: { type: object }
+          then:
+            properties:
+              subnet: { const: 192.168.55.0/24 }
+              interfaceName: { pattern: '^((en|vlan)[0-9]+)?$' }
+        - if:
+            required: [lan, egress]
+            properties:
+              lan: { type: object }
+              egress: { const: tailscale }
+          then:
+            properties:
+              lan:
+                properties:
+                  alwaysOn: { const: false }
+                  dnsPort: { type: "null" }
+                  tailnetPort: { type: "null" }
+                  publicPort: { type: "null" }
         - if:
             properties:
               enabled: { const: true }
@@ -616,11 +652,14 @@ components:
         interfaceName:
           type: string
           maxLength: 15
-          pattern: '^((en|vlan)[0-9]+)?$'
-          description: Selected existing Ethernet or VLAN interface, or the Ethernet parent when creating a VLAN.
+          pattern: '^((en|vlan)[0-9]+|bridge0)?$'
+          description: Existing Ethernet, VLAN or v2 Thunderbolt Bridge. VLAN creation requires an Ethernet parent.
+        lan:
+          $ref: "#/components/schemas/GatewayLan"
         subnet:
           type: string
-          const: 192.168.55.0/24
+          description: Canonical private /24 with the first usable address as gateway. V1 uses 192.168.55.0/24.
+          pattern: '^(10[.][0-9]{1,3}|172[.](1[6-9]|2[0-9]|3[01])|192[.]168)[.][0-9]{1,3}[.]0/24$'
           default: 192.168.55.0/24
         vlanId:
           type: [integer, "null"]
@@ -641,8 +680,8 @@ components:
           format: ipv4
           default: 1.1.1.1
           not:
-            pattern: '^(0\.|127\.|169\.254\.|192\.168\.55\.|22[4-9]\.|2[3-5][0-9]\.)'
-          description: One IPv4 DNS server advertised by DHCP. Its route must use the selected uplink.
+            pattern: '^(0\.|127\.|169\.254\.|22[4-9]\.|2[3-5][0-9]\.)'
+          description: One IPv4 DNS server advertised by DHCP. Use the selected uplink or the gateway address with lan.dnsPort.
         tailscaleIp:
           type: [string, "null"]
           format: ipv4
@@ -656,14 +695,17 @@ components:
         enabled:
           type: boolean
           default: false
-          description: Whether the gateway is confirmed active for the current desktop session.
+          description: Whether a session or resident gateway is confirmed active.
         interfaceName:
           type: string
           default: ""
-          description: Configured Ethernet or existing VLAN interface, or the Ethernet parent selected for VLAN creation.
+          description: Configured Ethernet, existing Thunderbolt Bridge or VLAN interface, or the parent selected for VLAN creation.
+        lan:
+          $ref: "#/components/schemas/GatewayLan"
         subnet:
           type: string
-          const: 192.168.55.0/24
+          description: Canonical private /24 with the first usable address as gateway. V1 uses 192.168.55.0/24.
+          pattern: '^(10[.][0-9]{1,3}|172[.](1[6-9]|2[0-9]|3[01])|192[.]168)[.][0-9]{1,3}[.]0/24$'
           default: 192.168.55.0/24
         vlanId:
           type: [integer, "null"]

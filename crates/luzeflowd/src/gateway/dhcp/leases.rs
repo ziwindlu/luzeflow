@@ -5,10 +5,10 @@ use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
-use super::{is_client_address, Lease, Response, Server, LEASE_SECONDS, POOL};
+use super::{is_client_address, Lan, Lease, Response, Server};
 use crate::state::write_private;
 
-// The pool has 180 entries. A full JSON snapshot fits well within this limit.
+// The largest pool has 253 entries. A full JSON snapshot fits well within this limit.
 const MAX_FILE_BYTES: u64 = 64 * 1024;
 
 impl<T> Lease<T> {
@@ -22,9 +22,27 @@ impl<T> Lease<T> {
 }
 
 impl Server {
+    #[cfg(test)]
     pub(in crate::gateway) fn persistent(dns: Ipv4Addr, path: PathBuf) -> io::Result<Self> {
-        let leases = load(&path)?;
-        Ok(Self { dns, leases, path })
+        Self::with_lan(dns, path, Ipv4Addr::new(192, 168, 55, 1), Lan::default())
+    }
+
+    pub(in crate::gateway) fn with_lan(
+        dns: Ipv4Addr,
+        path: PathBuf,
+        gateway: Ipv4Addr,
+        lan: Lan,
+    ) -> io::Result<Self> {
+        let mut leases = load(&path, gateway)?;
+        // Narrowing the pool must never re-offer an address outside its new bounds.
+        leases.retain(|lease| (lan.pool_start..=lan.pool_end).contains(&lease.address.octets()[3]));
+        Ok(Self {
+            dns,
+            leases,
+            path,
+            gateway,
+            lan,
+        })
     }
 
     pub(in crate::gateway) fn handle_durable(
@@ -60,7 +78,7 @@ impl Server {
     }
 }
 
-fn load(path: &Path) -> io::Result<Vec<Lease<Instant>>> {
+fn load(path: &Path, gateway: Ipv4Addr) -> io::Result<Vec<Lease<Instant>>> {
     let invalid = || io::Error::new(io::ErrorKind::InvalidData, "invalid gateway DHCP leases");
     match fs::symlink_metadata(path) {
         Ok(metadata) if !metadata.is_file() || metadata.len() > MAX_FILE_BYTES => {
@@ -78,7 +96,7 @@ fn load(path: &Path) -> io::Result<Vec<Lease<Instant>>> {
         return Err(invalid());
     }
     let saved: Vec<Lease<SystemTime>> = serde_json::from_slice(&data)?;
-    if saved.len() > POOL.count() {
+    if saved.len() > 253 {
         return Err(invalid());
     }
     let now = Instant::now();
@@ -87,8 +105,7 @@ fn load(path: &Path) -> io::Result<Vec<Lease<Instant>>> {
     let mut clients = HashSet::new();
     let mut leases = Vec::new();
     for lease in saved {
-        if !is_client_address(lease.address)
-            || !POOL.contains(&lease.address.octets()[3])
+        if !is_client_address(gateway, lease.address)
             || !addresses.insert(lease.address)
             || lease
                 .client
@@ -97,7 +114,7 @@ fn load(path: &Path) -> io::Result<Vec<Lease<Instant>>> {
             return Err(invalid());
         }
         if let Ok(remaining) = lease.expires.duration_since(wall_now) {
-            if remaining > Duration::from_secs(u64::from(LEASE_SECONDS)) {
+            if remaining > Duration::from_secs(24 * 3600) {
                 return Err(invalid());
             }
             leases.push(lease.with_expiry(now + remaining));

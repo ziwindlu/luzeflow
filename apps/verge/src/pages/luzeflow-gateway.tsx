@@ -7,12 +7,16 @@ import {
   TextField,
   Typography,
 } from '@mui/material'
-import { Link } from 'react-router'
+import { Link, useSearchParams } from 'react-router'
 import useSWR from 'swr'
 
 import { gateway } from './luzeflow-network/api'
+import { LanFields } from './luzeflow-network/lan-fields'
+import PublishingPage from './luzeflow-network/publishing'
 import {
   confirmGateway,
+  defaultLan,
+  subnet,
   egressLabels,
   type GatewayDraft,
   type GatewaySettings,
@@ -25,13 +29,24 @@ import {
   NetworkPage,
   NetworkPanel,
 } from './luzeflow-network/network-page'
+import SystemExitPage from './luzeflow-network/system-exit'
 import {
   messageText,
   useGateway,
-  useTailscale,
+  useSystemTailscale,
 } from './luzeflow-network/use-network-status'
 
 export default function LuzeflowGatewayPage() {
+  const [search] = useSearchParams()
+  if (search.get('view') === 'publishing') return <PublishingPage />
+  return search.get('view') === 'system-tailscale' ? (
+    <SystemExitPage />
+  ) : (
+    <GatewaySettingsPage />
+  )
+}
+
+function GatewaySettingsPage() {
   const query = useGateway()
   const { data, readError, busy } = query
   const { data: draft, mutate: setDraft } = useSWR<GatewayDraft | null>(
@@ -41,9 +56,16 @@ export default function LuzeflowGatewayPage() {
   const form = draft ?? gatewayDraft(data)
   const needsStop = data && (data.enabled || data.recoveryRequired)
   const usesTailscale = (needsStop ? data.egress : form.egress) === 'tailscale'
-  const tailscale = useTailscale(usesTailscale)
-  const { candidates, eligible, validDns, validVlan, exit, settings } =
-    gatewayStart(form, data, tailscale.readError ? undefined : tailscale.data)
+  const tailscale = useSystemTailscale(usesTailscale)
+  const {
+    candidates,
+    eligible,
+    validDns,
+    validVlan,
+    exit,
+    settings,
+    lanError,
+  } = gatewayStart(form, data, tailscale.readError ? undefined : tailscale.data)
   const vlan = form.mode === 'vlan'
   const locked = busy || Boolean(readError)
   const missingInterface = Boolean(form.interfaceName) && !eligible
@@ -51,15 +73,20 @@ export default function LuzeflowGatewayPage() {
     <Alert
       severity={exit?.online ? 'info' : 'warning'}
       action={
-        <Button component={Link} to="/tailscale" size="small" color="inherit">
-          管理出口
+        <Button
+          component={Link}
+          to="/gateway?view=system-tailscale"
+          size="small"
+          color="inherit"
+        >
+          管理系统出口
         </Button>
       }
     >
       {tailscale.readError ||
         (exit?.online
-          ? `本机当前出口为 ${exit.name} · ${exit.ip}`
-          : '请在 Tailscale 中确认连接并应用一个在线出口。')}
+          ? `网关将沿用系统 Tailscale 客户端的出口 ${exit.name} · ${exit.ip}`
+          : '请在本机的 Tailscale 客户端中选择在线出口，或改用系统出口。')}
     </Alert>
   )
 
@@ -93,6 +120,14 @@ export default function LuzeflowGatewayPage() {
       readError={readError}
       failure={query.failure}
     >
+      <Stack direction="row" spacing={1} sx={{ flexWrap: 'wrap' }}>
+        <Button component={Link} to="/gateway?view=publishing">
+          发布本机出口、子网与 Serve
+        </Button>
+        <Button component={Link} to="/gateway?view=system-tailscale">
+          选择上游出口
+        </Button>
+      </Stack>
       <NetworkPanel
         title="网关状态"
         badge={
@@ -102,7 +137,9 @@ export default function LuzeflowGatewayPage() {
               !data
                 ? '等待读取'
                 : data.recoveryRequired
-                  ? '待回收'
+                  ? data.lan?.alwaysOn
+                    ? '等待重试'
+                    : '待回收'
                   : data.enabled
                     ? '已启用'
                     : '已关闭'
@@ -134,6 +171,27 @@ export default function LuzeflowGatewayPage() {
                 ['客户端 DNS', data.dnsServer],
               ]}
             />
+            {data.lan && needsStop && (
+              <NetworkDetails
+                rows={[
+                  [
+                    'DHCP 地址池',
+                    '.' +
+                      data.lan.poolStart +
+                      ' – .' +
+                      data.lan.poolEnd +
+                      ' · ' +
+                      data.lan.leaseHours +
+                      ' 小时',
+                  ],
+                  ['搜索域', data.lan.searchDomain || '—'],
+                  ['尾网 SOCKS5', String(data.lan.tailnetPort ?? '—')],
+                  ['公网 SOCKS5', String(data.lan.publicPort ?? '—')],
+                  ['本机 DNS 端口', String(data.lan.dnsPort ?? '—')],
+                  ['运行方式', data.lan.alwaysOn ? '常驻' : '随桌面会话'],
+                ]}
+              />
+            )}
             {!data.helperReady && (
               <Alert severity="warning">
                 请确认管理员已为当前版本安装并授权网关助手，再刷新状态。
@@ -153,7 +211,9 @@ export default function LuzeflowGatewayPage() {
                 {busy
                   ? '正在回收…'
                   : data.recoveryRequired
-                    ? '重试回收'
+                    ? data.lan?.alwaysOn
+                      ? '停止常驻网关'
+                      : '重试回收'
                     : '关闭网关'}
               </Button>
             )}
@@ -163,10 +223,13 @@ export default function LuzeflowGatewayPage() {
       {data && !needsStop && (
         <NetworkPanel title="网关配置">
           <Typography variant="body2" color="text.secondary">
-            网关地址 192.168.55.1，DHCP 地址池 192.168.55.20–192.168.55.199。
-            {vlan
-              ? '启用前，请在交换机上配置父口标签和下游端口 VLAN。'
-              : '请将专用网口直连下游设备，或接入已隔离的交换机端口。'}
+            {!form.lan &&
+              '网关地址 192.168.55.1，DHCP 地址池 192.168.55.20–192.168.55.199。'}
+            {form.mode === 'bridge'
+              ? '请选择已有雷电网桥，确保该链路仅有一个 DHCP 服务。'
+              : vlan
+                ? '启用前，请在交换机上配置父口标签和下游端口 VLAN。'
+                : '请将专用网口直连下游设备，或接入已隔离的交换机端口。'}
           </Typography>
           <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1.5}>
             <TextField
@@ -177,14 +240,25 @@ export default function LuzeflowGatewayPage() {
               label="接入方式"
               value={form.mode}
               disabled={locked}
-              onChange={(event) =>
-                edit({
-                  mode: event.target.value === 'vlan' ? 'vlan' : 'direct',
-                  interfaceName: '',
-                })
-              }
+              onChange={(event) => {
+                const mode = event.target.value as GatewayDraft['mode']
+                if (mode === 'bridge')
+                  edit({
+                    mode,
+                    interfaceName: 'bridge0',
+                    subnet: form.lan ? form.subnet : '192.168.2.0/24',
+                    lan: form.lan ?? defaultLan,
+                  })
+                else
+                  edit({
+                    mode,
+                    interfaceName: '',
+                    subnet: form.lan ? form.subnet : subnet,
+                  })
+              }}
             >
               <MenuItem value="direct">已有专用网卡</MenuItem>
+              <MenuItem value="bridge">已有雷电网桥</MenuItem>
               <MenuItem value="vlan">创建 VLAN</MenuItem>
             </TextField>
             <TextField
@@ -192,7 +266,13 @@ export default function LuzeflowGatewayPage() {
               fullWidth
               size="small"
               id="luzeflow-gateway-interface"
-              label={vlan ? 'VLAN 父网卡' : '专用网卡'}
+              label={
+                vlan
+                  ? 'VLAN 父网卡'
+                  : form.mode === 'bridge'
+                    ? '雷电网桥'
+                    : '专用网卡'
+              }
               value={form.interfaceName}
               disabled={locked || !candidates.length}
               error={missingInterface}
@@ -265,8 +345,12 @@ export default function LuzeflowGatewayPage() {
               size="small"
               id="luzeflow-gateway-dns"
               label="客户端 DNS（IPv4）"
-              value={form.dns}
-              disabled={locked}
+              value={
+                form.lan?.dnsPort
+                  ? form.subnet.trim().slice(0, -4) + '1'
+                  : form.dns
+              }
+              disabled={locked || Boolean(form.lan?.dnsPort)}
               error={!validDns}
               helperText={
                 !validDns ? '请输入可经网关访问的 IPv4 DNS 地址。' : undefined
@@ -274,6 +358,12 @@ export default function LuzeflowGatewayPage() {
               onChange={(event) => edit({ dns: event.target.value })}
             />
           </Stack>
+          <LanFields
+            form={form}
+            edit={edit}
+            locked={locked}
+            problem={lanError}
+          />
           {exitStatus}
           <Stack direction="row" spacing={1}>
             <Button

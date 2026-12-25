@@ -1,5 +1,7 @@
 #[cfg(any(target_os = "macos", test))]
 mod dhcp;
+mod lan;
+use lan::Lan;
 #[cfg(target_os = "macos")]
 mod macos;
 
@@ -23,8 +25,6 @@ use tokio::sync::Mutex;
 use crate::AppState;
 use luzeflow_core::gateway::DEFAULT_SUBNET;
 
-#[cfg(any(target_os = "macos", test))]
-const GATEWAY_IP: Ipv4Addr = Ipv4Addr::new(192, 168, 55, 1);
 const DEFAULT_DNS: Ipv4Addr = Ipv4Addr::new(1, 1, 1, 1);
 #[cfg(unix)]
 const SOCKET: &str = "/var/run/dev.luzeflow.gateway.sock";
@@ -47,6 +47,8 @@ pub(crate) struct Settings {
     pub enabled: bool,
     pub interface_name: String,
     pub subnet: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lan: Option<Lan>,
     #[serde(default)]
     pub vlan_id: Option<u16>,
     #[serde(default)]
@@ -63,6 +65,7 @@ impl Default for Settings {
             enabled: false,
             interface_name: String::new(),
             subnet: DEFAULT_SUBNET.into(),
+            lan: None,
             vlan_id: None,
             egress: Egress::Internet,
             dns_server: DEFAULT_DNS,
@@ -84,11 +87,19 @@ fn numbered_interface(name: &str, prefix: &str) -> bool {
 
 impl Settings {
     pub fn validate(&self) -> Result<(), &'static str> {
-        if self.subnet != DEFAULT_SUBNET {
+        if let Some(lan) = &self.lan {
+            let network = self.address(0);
+            if !network.is_private() || self.subnet != format!("{network}/24") {
+                return Err("请使用规范的私有 IPv4 /24 网段。");
+            }
+            lan.validate(self)?;
+        } else if self.subnet != DEFAULT_SUBNET {
             return Err("subnet_unsupported");
         }
         let valid_interface = numbered_interface(&self.interface_name, "en")
-            || (self.vlan_id.is_none() && numbered_interface(&self.interface_name, "vlan"));
+            || (self.vlan_id.is_none()
+                && (numbered_interface(&self.interface_name, "vlan")
+                    || (self.lan.is_some() && self.interface_name == "bridge0")));
         if (self.enabled || !self.interface_name.is_empty() || self.vlan_id.is_some())
             && !valid_interface
         {
@@ -102,7 +113,11 @@ impl Settings {
             || octets[0] >= 224
             || self.dns_server.is_loopback()
             || self.dns_server.is_link_local()
-            || octets[..3] == [192, 168, 55]
+            || if self.local_dns() {
+                self.dns_server != self.address(1)
+            } else {
+                octets[..3] == self.address(0).octets()[..3]
+            }
         {
             return Err("请输入网关客户端能访问的 IPv4 DNS 地址。");
         }
@@ -164,6 +179,7 @@ impl View {
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 enum Request {
     EnableGateway { settings: Settings },
+    EnableResident { settings: Settings },
     Status,
     DisableGateway,
 }
@@ -179,10 +195,20 @@ enum Reply {
         interface: String,
         egress_interface: String,
     },
+    Resident(Resident),
     Stopped,
     Failed {
         message: String,
     },
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Resident {
+    settings: Settings,
+    interface: Option<String>,
+    egress: Option<String>,
+    message: Option<String>,
 }
 
 #[cfg(unix)]
@@ -232,6 +258,7 @@ struct Gateway {
     owner: u32,
     #[cfg(unix)]
     active: Option<Session>,
+    resident: Option<Resident>,
     interfaces: Vec<Interface>,
     message: Option<String>,
 }
@@ -259,6 +286,7 @@ impl Service {
             owner: 0,
             #[cfg(unix)]
             active: None,
+            resident: None,
             interfaces: Vec::new(),
             message: None,
         })));
@@ -314,6 +342,9 @@ impl Service {
     pub async fn shutdown(&self) {
         let mut gateway = self.0.lock().await;
         gateway.closing = true;
+        if gateway.resident.is_some() {
+            return;
+        }
         if let Err((_, Json(body))) = gateway.stop().await {
             eprintln!("网关退出恢复：{body}");
         }
@@ -354,18 +385,36 @@ impl Gateway {
             }
             self.helper_ready = self.active.is_some();
             if self.active.is_none() {
-                if let Ok(Reply::Ready { recovery_required }) = request(
+                match request(
                     &self.endpoint,
                     self.owner,
                     Request::Status,
-                    Duration::from_secs(1),
+                    Duration::from_secs(5),
                 )
                 .await
                 {
-                    self.helper_ready = true;
-                    self.recovery_required = recovery_required;
-                    if recovery_required && self.message.is_none() {
-                        self.message = Some("上次网关退出时还有资源待清理。".into());
+                    Ok(Reply::Resident(state)) => {
+                        self.helper_ready = true;
+                        self.recovery_required = state.interface.is_none();
+                        self.message.clone_from(&state.message);
+                        self.resident = Some(state);
+                    }
+                    Ok(Reply::Ready { recovery_required }) => {
+                        self.resident = None;
+                        self.helper_ready = true;
+                        self.recovery_required = recovery_required;
+                        if recovery_required && self.message.is_none() {
+                            self.message = Some("上次网关退出时还有资源待清理。".into());
+                        }
+                    }
+                    _ => {
+                        if let Some(resident) = &mut self.resident {
+                            resident.interface = None;
+                            resident.egress = None;
+                            self.recovery_required = true;
+                            self.message =
+                                Some("无法确认常驻网关状态，请刷新或停止常驻网关。".into());
+                        }
                     }
                 }
             }
@@ -403,6 +452,12 @@ impl Gateway {
         view.interfaces = self.interfaces.clone();
         view.message.clone_from(&self.message);
         view.helper_ready = self.helper_ready;
+        if let Some(resident) = &self.resident {
+            view.settings = resident.settings.clone();
+            view.settings.enabled = resident.interface.is_some();
+            view.active_interface.clone_from(&resident.interface);
+            view.egress_interface.clone_from(&resident.egress);
+        }
         view.recovery_required = self.recovery_required;
         #[cfg(unix)]
         {
@@ -423,6 +478,9 @@ impl Gateway {
         }
         self.refresh().await;
         if !settings.enabled {
+            if settings.resident() && !self.helper_ready && self.resident.is_none() {
+                return Err(error(StatusCode::SERVICE_UNAVAILABLE, HELPER_UNAVAILABLE));
+            }
             self.stop().await?;
             self.state.put_gateway(settings).map_err(storage_error)?;
             self.message = None;
@@ -439,6 +497,38 @@ impl Gateway {
                         "请先关闭网关，再更换入口或出口。",
                     ))
                 };
+            }
+            if let Some(resident) = &self.resident {
+                if resident.settings == settings {
+                    return Ok(());
+                }
+                return Err(error(StatusCode::CONFLICT, "请先停止常驻网关。"));
+            }
+            if settings.resident() {
+                match request(
+                    &self.endpoint,
+                    self.owner,
+                    Request::EnableResident {
+                        settings: settings.clone(),
+                    },
+                    TIMEOUT,
+                )
+                .await?
+                {
+                    Reply::Resident(state) => self.resident = Some(state),
+                    Reply::Failed { message } => {
+                        return Err(error(StatusCode::BAD_GATEWAY, message))
+                    }
+                    _ => return Err(error(StatusCode::BAD_GATEWAY, HELPER_REJECTED)),
+                }
+                self.helper_ready = true;
+                self.recovery_required = false;
+                if let Err(failure) = self.state.put_gateway(settings) {
+                    self.stop().await?;
+                    return Err(storage_error(failure));
+                }
+                self.message = None;
+                return Ok(());
             }
             let selected_exit = if settings.egress == Egress::Tailscale {
                 let (local, exit) = luzeflow_tailscale::gateway_exit()
@@ -471,7 +561,7 @@ impl Gateway {
         {
             let result = if let Some(session) = self.active.take() {
                 stop(session).await
-            } else if self.recovery_required {
+            } else if self.recovery_required || self.resident.is_some() {
                 request(&self.endpoint, self.owner, Request::DisableGateway, TIMEOUT)
                     .await
                     .and_then(stopped)
@@ -485,6 +575,7 @@ impl Gateway {
                 return Err(failure);
             }
             self.recovery_required = false;
+            self.resident = None;
         }
         Ok(())
     }
@@ -637,6 +728,86 @@ mod tests {
         assert!(settings.validate().is_ok());
         settings.egress = Egress::Internet;
         assert!(settings.validate().is_err());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn resident_readback_survives_desktop_shutdown_and_requires_explicit_stop() {
+        use std::os::unix::fs::MetadataExt;
+        use tokio::net::UnixListener;
+        let directory = tempfile::tempdir().unwrap();
+        let endpoint = directory.path().join("resident.sock");
+        let listener = UnixListener::bind(&endpoint).unwrap();
+        let service = Service::new(AppState::open(directory.path().join("config")).unwrap());
+        let settings = Settings {
+            enabled: true,
+            interface_name: "bridge0".into(),
+            subnet: "192.168.2.0/24".into(),
+            lan: Some(Lan {
+                always_on: true,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let runner = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            assert!(matches!(
+                receive::<Request>(&mut socket).await.unwrap(),
+                Request::Status
+            ));
+            send(
+                &mut socket,
+                &Reply::Ready {
+                    recovery_required: false,
+                },
+            )
+            .await
+            .unwrap();
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let Request::EnableResident { settings } = receive(&mut socket).await.unwrap() else {
+                panic!("expected resident request")
+            };
+            let state = Resident {
+                settings,
+                interface: Some("bridge0".into()),
+                egress: Some("en0".into()),
+                message: None,
+            };
+            send(&mut socket, &Reply::Resident(state.clone()))
+                .await
+                .unwrap();
+            let (mut socket, _) = listener.accept().await.unwrap();
+            assert!(matches!(
+                receive::<Request>(&mut socket).await.unwrap(),
+                Request::Status
+            ));
+            send(&mut socket, &Reply::Resident(state)).await.unwrap();
+            let (mut socket, _) = listener.accept().await.unwrap();
+            assert!(matches!(
+                receive::<Request>(&mut socket).await.unwrap(),
+                Request::DisableGateway
+            ));
+            send(&mut socket, &Reply::Stopped).await.unwrap();
+        });
+        let owner = std::fs::metadata(&endpoint).unwrap().uid();
+        {
+            let mut gateway = service.0.lock().await;
+            gateway.endpoint = endpoint.clone();
+            gateway.owner = owner;
+            gateway.update(settings.clone()).await.unwrap();
+            assert_eq!(gateway.view().unwrap().settings, settings);
+        }
+        service.shutdown().await;
+        let next = Service::new(AppState::open(directory.path().join("config")).unwrap());
+        let mut gateway = next.0.lock().await;
+        gateway.endpoint = endpoint;
+        gateway.owner = owner;
+        let mut stopped = settings;
+        stopped.enabled = false;
+        assert_eq!(gateway.state.gateway_settings().unwrap(), stopped);
+        gateway.update(stopped.clone()).await.unwrap();
+        assert_eq!(gateway.view().unwrap().settings, stopped);
+        runner.await.unwrap();
     }
 
     #[cfg(unix)]

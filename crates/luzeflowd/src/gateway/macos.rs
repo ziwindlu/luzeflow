@@ -1,6 +1,8 @@
 mod client;
 mod datagram;
 mod network;
+mod relay;
+mod resident;
 
 use std::ffi::CString;
 use std::fs::{self, File};
@@ -12,11 +14,10 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
-use tokio::io::AsyncReadExt;
-use tokio::net::{UdpSocket, UnixListener, UnixStream};
-use tokio::signal::unix::{signal, Signal, SignalKind};
+use tokio::net::{UdpSocket, UnixListener};
+use tokio::signal::unix::{signal, SignalKind};
 
-use super::{dhcp, receive, send, Interface, Reply, Request, Settings, GATEWAY_IP, SOCKET};
+use super::{dhcp, Interface, Settings, SOCKET};
 use crate::state::write_private;
 use network::{run, Inventory, ANCHOR, IFCONFIG, PFCTL, SYSCTL};
 
@@ -54,15 +55,7 @@ pub(super) async fn run_helper() -> Result<(), String> {
     let clients = client::Clients::load(directory, uid)?;
     let socket = GatewaySocket::open(uid)?;
 
-    loop {
-        let (stream, _) = tokio::select! {
-            _ = terminate.recv() => return Ok(()),
-            stream = socket.0.accept() => stream.map_err(|error| error.to_string())?,
-        };
-        if clients.accepts(&stream) && serve_session(stream, &journal, &mut terminate).await {
-            return Ok(());
-        }
-    }
+    resident::serve(uid, &clients, &socket.0, &journal, &mut terminate).await
 }
 
 fn lock_helper(directory: &Path) -> Result<File, String> {
@@ -111,55 +104,10 @@ impl Drop for GatewaySocket {
     }
 }
 
-async fn serve_session(mut stream: UnixStream, journal: &Path, terminate: &mut Signal) -> bool {
-    let request = tokio::select! {
-        _ = terminate.recv() => return true,
-        request = tokio::time::timeout(Duration::from_secs(2), receive(&mut stream)) => request,
-    };
-    let settings = match request {
-        Ok(Ok(Request::EnableGateway { settings })) => settings,
-        Ok(Ok(request)) => {
-            let reply = match request {
-                Request::Status => Reply::Ready {
-                    recovery_required: journal.exists(),
-                },
-                Request::DisableGateway => match restore(journal).await {
-                    Ok(()) => Reply::Stopped,
-                    Err(message) => Reply::Failed { message },
-                },
-                Request::EnableGateway { .. } => unreachable!(),
-            };
-            let _ = send(&mut stream, &reply).await;
-            return false;
-        }
-        _ => return false,
-    };
-    let active = match enable(settings, journal).await {
-        Ok(active) => active,
-        Err(message) => {
-            let _ = send(&mut stream, &Reply::Failed { message }).await;
-            return false;
-        }
-    };
-    let response = Reply::Running {
-        interface: active.interface.clone(),
-        egress_interface: active.egress.interface.clone(),
-    };
-    let (terminated, failed) = if send(&mut stream, &response).await.is_ok() {
-        active.monitor(&mut stream, terminate).await
-    } else {
-        (false, None)
-    };
-    let response = match restore(journal).await {
-        Ok(()) => failed.map_or(Reply::Stopped, |message| Reply::Failed { message }),
-        Err(message) => Reply::Failed { message },
-    };
-    let _ = send(&mut stream, &response).await;
-    terminated
-}
-
 #[derive(Serialize, Deserialize)]
 struct Journal {
+    #[serde(default = "legacy_gateway")]
+    gateway: Ipv4Addr,
     boot: String,
     interface: String,
     mac: String,
@@ -169,6 +117,8 @@ struct Journal {
     filter: bool,
     forwarding: bool,
     addressing: bool,
+    #[serde(default)]
+    redirect: bool,
     egress: String,
     served: bool,
     pf_references: Vec<u64>,
@@ -179,6 +129,10 @@ struct Vlan {
     parent: String,
     tag: u16,
     index: Option<u32>,
+}
+
+fn legacy_gateway() -> Ipv4Addr {
+    Settings::default().address(1)
 }
 
 impl Journal {
@@ -226,10 +180,15 @@ async fn restore(path: &Path) -> Result<(), String> {
                     run(IFCONFIG, &[&journal.interface, "destroy"], None).await?;
                 }
             } else if journal.addressing && link.mac() == Some(journal.mac.as_str()) {
-                if link.has_gateway() {
+                if link.has_gateway(journal.gateway) {
                     run(
                         IFCONFIG,
-                        &[&journal.interface, "inet", "192.168.55.1", "-alias"],
+                        &[
+                            &journal.interface,
+                            "inet",
+                            &journal.gateway.to_string(),
+                            "-alias",
+                        ],
                         None,
                     )
                     .await?;
@@ -245,18 +204,15 @@ async fn restore(path: &Path) -> Result<(), String> {
             }
         }
         if journal.filter {
+            let subnet = format!(
+                "{}/24",
+                Ipv4Addr::from(u32::from(journal.gateway) & (u32::MAX << 8))
+            );
+            if journal.served && journal.redirect && interface_index(&journal.interface).is_ok() {
+                run(PFCTL, &["-i", &journal.interface, "-k", &subnet], None).await?;
+            }
             if journal.served && interface_index(&journal.egress).is_ok() {
-                run(
-                    PFCTL,
-                    &[
-                        "-i",
-                        &journal.egress,
-                        "-k",
-                        luzeflow_core::gateway::DEFAULT_SUBNET,
-                    ],
-                    None,
-                )
-                .await?;
+                run(PFCTL, &["-i", &journal.egress, "-k", &subnet], None).await?;
             }
             network::load_pf("").await?;
             journal.filter = false;
@@ -300,25 +256,36 @@ fn parse_references(output: &str) -> Result<Vec<u64>, String> {
     Ok(tokens)
 }
 
-async fn enable(settings: Settings, path: &Path) -> Result<Active, String> {
+async fn enable(
+    settings: Settings,
+    path: &Path,
+    expected_mac: Option<&str>,
+) -> Result<Active, String> {
     if !settings.enabled {
         return Err("未请求启用网关。".into());
     }
     settings.validate()?;
     restore(path).await?;
-    let (inventory, boot, _, previous_forwarding, _, references) = tokio::try_join!(
+    let (inventory, boot, _, previous_forwarding, references) = tokio::try_join!(
         Inventory::read(),
         boot_id(),
-        network::check_pf_anchors(),
+        network::check_pf_anchors(settings.lan.as_ref().is_some_and(super::Lan::redirect)),
         run(SYSCTL, &["-n", FORWARDING], None),
-        network::check_subnet_route(),
         pf_references(),
     )?;
     inventory.preflight(&settings)?;
+    if let Some(lan) = &settings.lan {
+        relay::check_services(lan).await?;
+    }
     let link = inventory
         .links
         .get(&settings.interface_name)
         .ok_or("未找到所选网络接口。")?;
+    if expected_mac.is_some() && expected_mac != link.mac() {
+        return Err("网关入口硬件地址已变化，请重新选择网卡。".into());
+    }
+    let reuse = settings.interface_name == "bridge0" && link.has_gateway(settings.address(1));
+    network::check_subnet_route(&settings, reuse).await?;
     let iface = if settings.vlan_id.is_some() {
         inventory.free_vlan()?
     } else {
@@ -326,6 +293,7 @@ async fn enable(settings: Settings, path: &Path) -> Result<Active, String> {
     };
     let egress = network::egress(&settings, &iface).await?;
     let mut journal = Journal {
+        gateway: settings.address(1),
         boot,
         interface: iface,
         mac: link.mac().ok_or("无法识别所选网络接口。")?.into(),
@@ -339,6 +307,7 @@ async fn enable(settings: Settings, path: &Path) -> Result<Active, String> {
         filter: false,
         forwarding: false,
         addressing: false,
+        redirect: settings.lan.as_ref().is_some_and(super::Lan::redirect),
         egress: egress.interface.clone(),
         served: false,
         pf_references: references,
@@ -415,15 +384,31 @@ async fn apply(
     journal.save(path)?;
     network::load_pf(&format!("{QUARANTINE} {interface} all\n")).await?;
 
-    journal.addressing = true;
-    journal.save(path)?;
-    run(
-        IFCONFIG,
-        &[&interface, "inet", "192.168.55.1/24", "alias", "up"],
-        None,
-    )
-    .await?;
-    if network::route("192.168.55.2").await?.interface != interface {
+    if !network::get_links()
+        .await?
+        .get(&interface)
+        .is_some_and(|link| link.has_gateway(journal.gateway))
+    {
+        journal.addressing = true;
+        journal.save(path)?;
+        run(
+            IFCONFIG,
+            &[
+                &interface,
+                "inet",
+                &format!("{}/24", journal.gateway),
+                "alias",
+                "up",
+            ],
+            None,
+        )
+        .await?;
+    }
+    if network::route(&settings.address(2).to_string())
+        .await?
+        .interface
+        != interface
+    {
         return Err(
             "系统没有将网关子网路由到所选网卡。若在用 Tailscale 出口，请允许访问本地网络。".into(),
         );
@@ -434,15 +419,20 @@ async fn apply(
         eprintln!("gateway DHCP bind: {error}");
         "无法在入口启动 DHCP。请检查是否已有 DHCP 服务占用 UDP 67。"
     })?;
-    let dhcp_server = dhcp::Server::persistent(
+    let dhcp_server = dhcp::Server::with_lan(
         settings.dns_server,
         lease_path(path, settings, &journal.mac)?,
+        journal.gateway,
+        settings.lan.clone().unwrap_or_default(),
     )
     .map_err(|_| "无法读取网关 DHCP 租约。")?;
+    let relay = relay::Relay::start(settings, ingress_index).await?;
     network::load_pf(&network::rules(
         &interface,
         &egress.interface,
         previous_forwarding == "0",
+        settings,
+        relay.as_ref().map(relay::Relay::port),
     ))
     .await?;
 
@@ -452,6 +442,7 @@ async fn apply(
         run(SYSCTL, &["-w", "net.inet.ip.forwarding=1"], None).await?;
     }
     let active = Active {
+        mac: journal.mac.clone(),
         settings: settings.clone(),
         interface,
         ingress_index,
@@ -459,6 +450,7 @@ async fn apply(
         egress_index,
         dhcp,
         dhcp_server,
+        relay,
     };
     active.healthy().await?;
     journal.served = true;
@@ -473,14 +465,20 @@ fn lease_path(journal: &Path, settings: &Settings, mac: &str) -> Result<PathBuf,
     if network_id.len() != 12 || !network_id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err("网关网卡硬件地址无效。".into());
     }
+    let suffix = if settings.subnet == luzeflow_core::gateway::DEFAULT_SUBNET {
+        String::new()
+    } else {
+        format!("-{}", settings.address(0))
+    };
     Ok(directory.join(format!(
-        "{}-{network_id}-{}.json",
+        "{}-{network_id}-{}{suffix}.json",
         settings.interface_name,
         settings.vlan_id.unwrap_or(0)
     )))
 }
 
 struct Active {
+    mac: String,
     settings: Settings,
     interface: String,
     ingress_index: u32,
@@ -488,6 +486,7 @@ struct Active {
     egress_index: u32,
     dhcp: UdpSocket,
     dhcp_server: dhcp::Server,
+    relay: Option<relay::Relay>,
 }
 
 impl Active {
@@ -497,20 +496,46 @@ impl Active {
         {
             return Err("网关或上游网卡已变化。".into());
         }
+        let probe = self.settings.address(2).to_string();
         let (egress, ingress, forwarding, pf, installed, nat, _) = tokio::try_join!(
             network::egress(&self.settings, &self.interface),
-            network::route("192.168.55.2"),
+            network::route(&probe),
             run(SYSCTL, &["-n", FORWARDING], None),
             run(PFCTL, &["-s", "info"], None),
             run(PFCTL, &["-a", ANCHOR, "-s", "rules"], None),
             run(PFCTL, &["-a", ANCHOR, "-s", "nat"], None),
-            network::check_pf_anchors(),
+            network::check_pf_anchors(self.settings.lan.as_ref().is_some_and(super::Lan::redirect)),
         )?;
         if egress.interface != self.egress.interface
             || egress.gateway != self.egress.gateway
             || ingress.interface != self.interface
         {
             return Err("IPv4 出口或网关路由已变化。".into());
+        }
+        if let Some(lan) = &self.settings.lan {
+            let links = network::get_links().await?;
+            if !links
+                .get(&self.interface)
+                .is_some_and(|link| link.has_gateway(self.settings.address(1)))
+                || links
+                    .get(&self.settings.interface_name)
+                    .and_then(|link| link.mac())
+                    != Some(self.mac.as_str())
+            {
+                return Err("网关入口地址或硬件发生变化。".into());
+            }
+            if lan.redirect() && self.relay.is_none() {
+                return Err("本机分流服务未启动。".into());
+            }
+        }
+        if let Some(relay) = &self.relay {
+            if relay.stopped()
+                || !nat.lines().any(|line| {
+                    line.starts_with("rdr ") && line.contains(&relay.port().to_string())
+                })
+            {
+                return Err("网关 userspace 转发已停止。".into());
+            }
         }
         if forwarding.trim() != "1"
             || !pf.lines().any(|line| line.starts_with("Status: Enabled"))
@@ -524,40 +549,33 @@ impl Active {
         Ok(())
     }
 
-    async fn monitor(
-        mut self,
-        stream: &mut UnixStream,
-        terminate: &mut Signal,
-    ) -> (bool, Option<String>) {
+    async fn monitor(mut self) -> String {
         let mut buffer = [0; 4096];
-        let mut lease = [0];
         let mut health = tokio::time::interval(Duration::from_secs(3));
         health.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             tokio::select! {
                 biased;
-                _ = terminate.recv() => return (true, None),
-                _ = stream.read(&mut lease) => return (false, None),
                 _ = health.tick() => {
                     if let Err(error) = self.healthy().await {
-                        return (false, Some(error));
+                        return error;
                     }
                 }
                 packet = datagram::receive(&self.dhcp, &mut buffer, self.ingress_index) => {
                     match packet {
                         Ok(Some((length, source))) if source.port() == 68 => {
                             let reply = self.dhcp_server.handle_durable(&buffer[..length], *source.ip(), Instant::now());
-                            let Ok(reply) = reply else { return (false, Some("无法保存 DHCP 租约，网关已停止。".into())) };
+                            let Ok(reply) = reply else { return "无法保存 DHCP 租约，网关已停止。".into() };
                             if let Some(response) = reply {
                                 let target = SocketAddrV4::new(response.to, 68);
                                 let _ = tokio::time::timeout(Duration::from_secs(1),
-                                    datagram::send(&self.dhcp, &response.bytes, GATEWAY_IP, target)).await;
+                                    datagram::send(&self.dhcp, &response.bytes, self.settings.address(1), target)).await;
                             }
                         }
                         Ok(_) => {}
                         Err(error) => {
                             eprintln!("gateway DHCP receive: {error}");
-                            return (false, Some("网关入口的 DHCP 已停止。".into()));
+                            return "网关入口的 DHCP 已停止。".into();
                         }
                     }
                 }

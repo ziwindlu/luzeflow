@@ -1,3 +1,5 @@
+pub mod publishing;
+
 use std::{
     collections::BTreeMap,
     env, io,

@@ -4,7 +4,7 @@ import { useState } from 'react'
 import { errorDetail } from '@/services/notice-service'
 import { useQuery } from '@/services/query-client'
 
-import { readGateway, readTailscale } from './api'
+import { readGateway, readSystemTailscale } from './api'
 
 export function messageText(error: unknown) {
   return (errorDetail(error).trim() || '请求失败，请重试。')
@@ -12,7 +12,7 @@ export function messageText(error: unknown) {
     .slice(0, 500)
 }
 
-function useNetworkStatus<T>(
+export function useNetworkStatus<T>(
   key: string,
   read: () => Promise<T>,
   enabled = true,
@@ -62,6 +62,10 @@ export function useGateway() {
   return useNetworkStatus('luzeflow_gateway', readGateway)
 }
 
-export function useTailscale(enabled = true) {
-  return useNetworkStatus('luzeflow_tailscale_status', readTailscale, enabled)
+export function useSystemTailscale(enabled: boolean) {
+  return useNetworkStatus(
+    'luzeflow_gateway_tailscale_status',
+    readSystemTailscale,
+    enabled,
+  )
 }

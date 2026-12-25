@@ -181,7 +181,7 @@ def inspect_install():
     if installed:
         protected(DIRECTORY, directory=True)
         for path in DIRECTORY.iterdir():
-            if path not in (HELPER, CLIENTS, LOCK, JOURNAL, LEASES):
+            if path not in (HELPER, CLIENTS, LOCK, JOURNAL, LEASES, DIRECTORY / "resident.json"):
                 raise ValueError(f"unexpected file in gateway directory: {path}")
             protected(path, directory=path == LEASES)
         protected(HELPER)
@@ -252,6 +252,7 @@ def remove_install(work):
             for name in files:
                 protected(directory / name)
         shutil.rmtree(LEASES)
+    (DIRECTORY / "resident.json").unlink(missing_ok=True)
     LOCK.unlink(missing_ok=True)
     if set(DIRECTORY.iterdir()) - {HELPER, CLIENTS}:
         raise ValueError(f"unexpected files in {DIRECTORY}")

@@ -141,13 +141,21 @@ async fn diagnostic(child: &mut Child) -> Option<String> {
 }
 
 #[tauri::command]
-pub(crate) async fn luzeflow_tailscale_status() -> TailscaleStatus {
+pub(crate) async fn luzeflow_gateway_tailscale_status() -> TailscaleStatus {
     luzeflow_tailscale::status().await
 }
 
 #[tauri::command]
 pub(crate) async fn luzeflow_tailscale_set_exit(ip: Option<String>) -> Result<TailscaleStatus, String> {
     luzeflow_tailscale::set_exit(ip).await
+}
+
+#[tauri::command]
+pub(crate) async fn luzeflow_tailscale_publishing(
+    change: Option<luzeflow_tailscale::publishing::Change>,
+    expected: Option<luzeflow_tailscale::publishing::Published>,
+) -> Result<luzeflow_tailscale::publishing::Published, String> {
+    luzeflow_tailscale::publishing::publishing(change, expected).await
 }
 
 async fn gateway_payload(

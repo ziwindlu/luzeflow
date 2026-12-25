@@ -20,7 +20,7 @@ VITEST := $(ROOT)/apps/desktop/node_modules/.bin/vitest
 VERGE := $(ROOT)/apps/verge
 LEGACY_APP := $(ROOT)/apps/desktop/src-tauri/target/release/bundle/macos/Luzeflow.app
 .PHONY: preview-legacy
-.PHONY: verge-setup verge-web verge-test verge-lint verge-rust-lint verge-clippy verge-rust-test
+.PHONY: verge-setup verge-web verge-test verge-lint verge-rust-lint verge-clippy verge-rust-test test-managed-routing
 DOCS := README.md LICENSE AGENTS.md CONTRIBUTING.md PRIVACY.md \
 	docs/prd.md docs/spec.md docs/plan.md docs/design.md docs/tech-selection.md docs/roadmap.md docs/references.md \
 	docs/openapi/luzeflow.yaml \
@@ -100,6 +100,18 @@ verge-clippy:
 
 verge-rust-test:
 	@cd "$(VERGE)" && $(CARGO) test --locked -p clash-verge --lib --features clippy
+
+test-managed-routing:
+	@set -eu; \
+	case "$$(uname -sm)" in \
+		'Darwin arm64') arch=arm64 ;; \
+		'Darwin x86_64') arch=amd64 ;; \
+		*) echo 'error: this test requires the macOS sidecar from make sidecar'; exit 1 ;; \
+	esac; \
+	kernel="$(SIDECAR_DIR)/clash-meta-darwin-$$arch"; \
+	test -x "$$kernel" || { echo 'error: run make sidecar first'; exit 1; }; \
+	LUZEFLOW_TEST_KERNEL="$$kernel" $(CARGO) test --locked -p luzeflowd --lib \
+		gateway::macos::relay::tests::official_core_relays_loopback_tcp_udp_and_dns -- --ignored --exact --nocapture
 
 refs:
 	@mkdir -p "$(THIRD_PARTY)"

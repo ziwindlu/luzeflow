@@ -293,6 +293,9 @@ fn gateway_from_overlay(overlay: &Map<String, Value>) -> GatewaySettings {
     if let Some(subnet) = json_string(gateway.get("subnet")) {
         settings.subnet = subnet;
     }
+    settings.lan = gateway
+        .get("lan")
+        .and_then(|value| serde_json::from_value(value.clone()).ok());
     settings.vlan_id = gateway.get("vlan-id").and_then(json_u16);
     if gateway.get("egress").and_then(Value::as_str) == Some("tailscale") {
         settings.egress = Egress::Tailscale;
@@ -342,6 +345,7 @@ fn write_gateway(overlay: &mut Map<String, Value>, settings: &GatewaySettings) {
                 Value::String(settings.interface_name.clone()),
             ),
             ("subnet".to_string(), Value::String(settings.subnet.clone())),
+            ("lan".to_string(), serde_json::json!(settings.lan)),
             ("vlan-id".to_string(), serde_json::json!(settings.vlan_id)),
             ("egress".to_string(), serde_json::json!(settings.egress)),
             (

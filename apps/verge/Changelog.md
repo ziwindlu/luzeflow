@@ -1,3 +1,7 @@
+## Luzeflow 开发版
+
+- 个人网关新增已有雷电网桥、自定义 DHCP、尾网与公网 SOCKS5 分流、本机 DNS 转发和常驻模式。支持通过系统 Tailscale 发布本机出口、子网和 Serve 服务。
+
 ## v2.5.4
 
 <details>

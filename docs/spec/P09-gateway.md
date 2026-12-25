@@ -2,6 +2,8 @@
 
 对应 [P09 需求](../prd/P09-gateway.md)。机器契约见 [OpenAPI](../openapi/luzeflow.yaml)。
 
+以下默认配置和会话协议适用于 v1。显式提供 `lan` 的扩展见[网关 v2](#网关-v2)。
+
 ## Alpha 安装与会话
 
 Alpha 管理员安装仅适用于本机预览包。在测试 Mac 的项目根目录先执行 `make preview-app`，再由管理员执行 `sudo make gateway-install`。安装时登记授权 UID、daemon 与桌面程序的代码签名哈希（CDHash）。重新构建 App 后哈希会改变，须再次执行 `sudo make gateway-install`。普通用户在预览包中启停网关。卸载时在项目根目录执行 `sudo make gateway-uninstall`。
@@ -61,3 +63,24 @@ Alpha 管理员安装仅适用于本机预览包。在测试 Mac 的项目根目
 ## 验证
 
 `ControlPlane::bind` 的独立测试路由使用临时目录，可保存关闭时的配置，合法启用请求返回 503。实际桌面由 `bind_workbench` 挂载鉴权路由。DHCP 报文、接口样例、pf 规则生成及 Unix socket 替身分别验证本机逻辑。专用网口、真实客户端续租、出口连通性、退出回收与管理员卸载均待[手工验收](../plan.md#网关验证矩阵)。
+
+
+## 网关 v2
+
+`GET /gateway` 和 `PUT /gateway` 共用以下扩展。省略 `lan` 时执行 v1 校验。传入时网段支持规范的 RFC 1918 IPv4 /24，网关固定使用该段的 .1。入口可为 v1 已支持的以太网、VLAN，或系统硬件清单标为 Thunderbolt Bridge 的已有 `bridge0`。后者需要用户显式选择，复用其已有的同网段 .1/24 地址。其他接口上的重叠网段仍会阻止启用。回收日志记录实际网关和地址归属，历史记录兼容 v1。
+
+| `lan` 字段 | 处理方式 |
+| --- | --- |
+| `poolStart`、`poolEnd`、`leaseHours` | 必填，地址池尾号 2–254，含两端。租期 1–24 小时。租约按网卡、MAC、VLAN 和网段区分。 |
+| `searchDomain` | 可选，单个 ASCII 域名，最长 120 字节。DHCP 同时发送选项 15 和 119。 |
+| `tailnetPort`、`publicPort` | 选填本机回环 SOCKS5 端口。按网桥入站目标将尾网 IPv4 与普通公网 IPv4 分别交给对应服务。内网、回环、链路本地、多播和广播地址排除在公网分流外。 |
+| `dnsPort` | 选填本机回环 DNS 端口。此时 `dnsServer` 必须等于网关 .1。只有发往网关 53 的 DNS 查询进入该服务。Fake-IP、MagicDNS 及分域规则由对应解析服务管理。 |
+| `alwaysOn` | 默认关闭。显式启用才写入管理员安装目录下的 `resident.json`。常驻及本机端口分流仅与 `egress=internet` 配合使用。 |
+
+本机服务端口范围为 1024–65535。启用前确认 SOCKS5 免认证握手与 DNS TCP 监听。助手在专用 pf 锚点中加载 rdr 和 NAT，转发套接字绑定入口地址和接口，用 Darwin 的 DIOCNATLOOK 读取原始目标。TCP 使用 SOCKS5 CONNECT，UDP 要求代理支持 UDP ASSOCIATE。UDP 会话按来源和原始目标区分，空闲 60 秒释放。网关 DNS 接受 TCP/UDP，转发给配置的回环服务。分流仅作用于所选入口的 TCP/UDP。启动助手、发布 Tailscale 服务及在桌面启动内核是独立操作。
+
+常驻请求使用单独的 `enable_resident` 协议。普通桌面会话仍以断开连接触发回收。launchd 启动后先处理旧恢复日志，再核对常驻记录的 UID、入口 MAC 和网络条件。启动失败时每 15 秒重试，在桌面可读到等待状态并取消。显式停用删除常驻意图并回收网络。导入备份只恢复偏好。系统出口发布与 Serve 设置由系统 Tailscale 持有，按 CLI 运行用户权限操作，提交前比对节点与配置，提交后回读。
+
+### v2 验证
+
+`make test-root` 覆盖雷电接口样例、租约、搜索域、pf 语法检查、常驻会话与 CLI 参数。`make test-managed-routing` 在临时目录启动官方内核，使用本机 TCP/UDP 回环和 DNS 验证转发。真机验收需要独立的雷电下游设备，验证续租、尾网节点、内网 NAT 和公网连接，再验证退出桌面、重启恢复、主动停用及保留原地址。另从已授权的远端验证出口、已接受的子网及 Serve。

@@ -6,11 +6,10 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
-use super::GATEWAY_IP;
+use super::Lan;
 
 const COOKIE: [u8; 4] = [99, 130, 83, 99];
-const POOL: std::ops::RangeInclusive<u8> = 20..=199;
-const LEASE_SECONDS: u32 = 3600;
+
 const OFFER_SECONDS: u64 = 60;
 
 #[derive(Clone, Copy)]
@@ -96,6 +95,8 @@ struct Lease<T> {
 }
 
 pub(super) struct Server {
+    gateway: Ipv4Addr,
+    lan: Lan,
     dns: Ipv4Addr,
     leases: Vec<Lease<Instant>>,
     path: PathBuf,
@@ -109,7 +110,7 @@ pub(super) struct Response {
 impl Server {
     fn handle(&mut self, packet: &[u8], source: Ipv4Addr, now: Instant) -> Option<Response> {
         let request = Request::parse(packet)?;
-        if request.server.is_some_and(|server| server != GATEWAY_IP)
+        if request.server.is_some_and(|server| server != self.gateway)
             || (!request.client_ip.is_unspecified() && request.client_ip != source)
         {
             return None;
@@ -126,7 +127,12 @@ impl Server {
                         .requested
                         .filter(|address| self.available(*address, request.mac))
                         .or_else(|| {
-                            POOL.map(|last| Ipv4Addr::new(192, 168, 55, last))
+                            (self.lan.pool_start..=self.lan.pool_end)
+                                .map(|last| {
+                                    let mut ip = self.gateway.octets();
+                                    ip[3] = last;
+                                    Ipv4Addr::from(ip)
+                                })
                                 .find(|address| self.available(*address, request.mac))
                         })
                 })?;
@@ -151,7 +157,7 @@ impl Server {
                 self.reserve(
                     request.mac,
                     address,
-                    now + Duration::from_secs(u64::from(LEASE_SECONDS)),
+                    now + Duration::from_secs(u64::from(self.lan.lease_hours) * 3600),
                 );
                 Some(self.reply(&request, 5, address, true))
             }
@@ -170,15 +176,15 @@ impl Server {
                 });
                 None
             }
-            RequestKind::Inform => is_client_address(request.client_ip)
+            RequestKind::Inform => is_client_address(self.gateway, request.client_ip)
                 .then(|| self.reply(&request, 5, Ipv4Addr::UNSPECIFIED, false)),
         }
     }
 
     fn available(&self, address: Ipv4Addr, client: [u8; 6]) -> bool {
         let [_, _, _, last] = address.octets();
-        is_client_address(address)
-            && POOL.contains(&last)
+        is_client_address(self.gateway, address)
+            && (self.lan.pool_start..=self.lan.pool_end).contains(&last)
             && !self
                 .leases
                 .iter()
@@ -209,19 +215,31 @@ impl Server {
         bytes[28..34].copy_from_slice(&request.mac);
         bytes[236..240].copy_from_slice(&COOKIE);
         bytes.extend_from_slice(&[53, 1, kind, 54, 4]);
-        bytes.extend_from_slice(&GATEWAY_IP.octets());
+        bytes.extend_from_slice(&self.gateway.octets());
         if kind != 6 {
             bytes.extend_from_slice(&[1, 4, 255, 255, 255, 0, 3, 4]);
-            bytes.extend_from_slice(&GATEWAY_IP.octets());
+            bytes.extend_from_slice(&self.gateway.octets());
             bytes.extend_from_slice(&[6, 4]);
             bytes.extend_from_slice(&self.dns.octets());
+            let domain = &self.lan.search_domain;
+            if !domain.is_empty() {
+                bytes.extend_from_slice(&[15, domain.len() as u8]);
+                bytes.extend_from_slice(domain.as_bytes());
+                // RFC 3397 encodes each search suffix as a DNS name, including the root.
+                bytes.extend_from_slice(&[119, (domain.len() + 2) as u8]);
+                for label in domain.split('.') {
+                    bytes.push(label.len() as u8);
+                    bytes.extend_from_slice(label.as_bytes());
+                }
+                bytes.push(0);
+            }
         }
         if lease {
             bytes.extend_from_slice(&[51, 4]);
-            bytes.extend_from_slice(&LEASE_SECONDS.to_be_bytes());
+            bytes.extend_from_slice(&(u32::from(self.lan.lease_hours) * 3600).to_be_bytes());
         }
         bytes.push(255);
-        bytes.resize(300, 0);
+        bytes.resize(bytes.len().max(300), 0);
         Response {
             to: if broadcast {
                 Ipv4Addr::BROADCAST
@@ -233,9 +251,9 @@ impl Server {
     }
 }
 
-fn is_client_address(address: Ipv4Addr) -> bool {
+fn is_client_address(gateway: Ipv4Addr, address: Ipv4Addr) -> bool {
     let [first, second, third, last] = address.octets();
-    [first, second, third] == [192, 168, 55] && (2..=254).contains(&last)
+    [first, second, third] == gateway.octets()[..3] && (2..=254).contains(&last)
 }
 
 #[cfg(test)]
@@ -252,6 +270,48 @@ mod tests {
         packet.extend_from_slice(options);
         packet.push(255);
         packet
+    }
+
+    #[test]
+    fn offers_custom_pool_with_search_and_dns_and_renews() {
+        let dir = tempfile::tempdir().unwrap();
+        let gateway = Ipv4Addr::new(192, 168, 2, 1);
+        let lan = Lan {
+            pool_start: 50,
+            pool_end: 50,
+            lease_hours: 12,
+            search_domain: "lab.ts.net".into(),
+            ..Default::default()
+        };
+        let mut server =
+            Server::with_lan(gateway, dir.path().join("leases.json"), gateway, lan).unwrap();
+        let now = Instant::now();
+        let offer = server
+            .handle(&packet(1, 1, &[]), Ipv4Addr::UNSPECIFIED, now)
+            .unwrap();
+        assert_eq!(&offer.bytes[16..20], &[192, 168, 2, 50]);
+        for option in [
+            &[3, 4, 192, 168, 2, 1][..],
+            &[6, 4, 192, 168, 2, 1],
+            &[51, 4, 0, 0, 168, 192],
+            b"\x0f\x0alab.ts.net",
+            b"\x77\x0c\x03lab\x02ts\x03net\0",
+        ] {
+            assert!(offer
+                .bytes
+                .windows(option.len())
+                .any(|bytes| bytes == option));
+        }
+        assert_eq!(offer.bytes.last(), Some(&255));
+        assert!(server
+            .handle(&packet(1, 2, &[]), Ipv4Addr::UNSPECIFIED, now)
+            .is_none());
+        let mut renewal = packet(3, 1, &[]);
+        renewal[12..16].copy_from_slice(&[192, 168, 2, 50]);
+        let reply = server
+            .handle(&renewal, Ipv4Addr::new(192, 168, 2, 50), now)
+            .unwrap();
+        assert_eq!(reply.bytes[242], 5);
     }
 
     #[test]
