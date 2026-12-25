@@ -58,6 +58,10 @@ pub(super) struct Reply {
     ipv6: Option<bool>,
 }
 
+#[cfg_attr(
+    not(target_os = "macos"),
+    expect(dead_code, reason = "Only macOS supports TUN handoff")
+)]
 pub(super) struct Tunnel {
     pub fd: OwnedFd,
     pub device: String,
