@@ -29,7 +29,7 @@ pub(crate) struct GatewaySession {
 
 enum Session {
     Idle,
-    Running { child: Child, token: String },
+    Running { child: Box<Child>, token: String },
     Closed,
 }
 
@@ -93,7 +93,7 @@ impl GatewaySession {
     }
 }
 
-async fn launch(program: &Path, directory: &Path, token: &str) -> Result<Child, String> {
+async fn launch(program: &Path, directory: &Path, token: &str) -> Result<Box<Child>, String> {
     let mut builder = std::fs::DirBuilder::new();
     builder.recursive(true);
     #[cfg(unix)]
@@ -119,7 +119,7 @@ async fn launch(program: &Path, directory: &Path, token: &str) -> Result<Child, 
         Ok::<_, io::Error>(ready == "ready\n")
     };
     let reason = match timeout(Duration::from_secs(8), handshake).await {
-        Ok(Ok(true)) => return Ok(child),
+        Ok(Ok(true)) => return Ok(Box::new(child)),
         Ok(_) => "网关进程未能建立桌面会话。",
         Err(_) => "网关进程启动超时。",
     };
