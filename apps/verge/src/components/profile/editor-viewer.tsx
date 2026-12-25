@@ -33,6 +33,7 @@ type EditorLanguage = 'yaml' | 'javascript' | 'css'
 export interface EditorViewerProps {
   open: boolean
   title?: string | ReactNode
+  description?: ReactNode
   value: string
   language: EditorLanguage
   path: string
@@ -41,7 +42,7 @@ export interface EditorViewerProps {
   dirty?: boolean
   saveDisabled?: boolean
   onChange?: (value: string) => void
-  onSave?: () => void | Promise<void>
+  onSave?: () => void | Promise<void | boolean>
   onResetToDefault?: () => void
   onClose: () => void
   onValidate?: (markers: MonacoMarker[]) => void
@@ -50,6 +51,7 @@ export interface EditorViewerProps {
 export const EditorViewer = ({
   open,
   title,
+  description,
   value,
   language,
   path,
@@ -89,7 +91,17 @@ export const EditorViewer = ({
   const handleSave = useLockFn(async () => {
     try {
       if (!readOnly) {
-        await onSave?.()
+        const model = editorRef.current?.getModel()
+        const version = model?.getVersionId()
+        const saved = await onSave?.()
+        if (
+          saved === false ||
+          !model ||
+          model !== editorRef.current?.getModel() ||
+          version !== model.getVersionId()
+        ) {
+          return
+        }
       }
       onClose()
     } catch (error) {
@@ -174,10 +186,10 @@ export const EditorViewer = ({
       }
     }, 100)
 
-    const unlistenResized = appWindow.onResized(onResized)
+    const unlistenResized = appWindow.onResized(onResized).catch(console.warn)
 
     return () => {
-      unlistenResized.then((unlisten) => unlisten())
+      unlistenResized.then((unlisten) => unlisten?.()).catch(console.warn)
     }
   }, [open, syncMaximizedState])
 
@@ -207,6 +219,7 @@ export const EditorViewer = ({
           overflow: 'hidden',
         }}
       >
+        {description}
         <div style={{ position: 'relative', flex: '1 1 auto', minHeight: 0 }}>
           <BaseLoadingOverlay isLoading={loading} />
           {!loading && (

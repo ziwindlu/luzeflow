@@ -1,22 +1,20 @@
-import { useEffect, useMemo, useRef } from 'react'
+import { useMemo, useRef } from 'react'
 
 import { useRuntimeConfig } from '@/hooks/use-clash'
 import { useGroupsDelays } from '@/hooks/use-group-delays'
 import { useVerge } from '@/hooks/use-verge'
 import { useAppRefreshers, useProxiesData } from '@/providers/app-data-context'
-import delayManager, { type DelaySnapshot } from '@/services/delay'
+import { type DelaySnapshot } from '@/services/delay'
 import {
-  isInteractableMember,
-  resolveMember,
-  selectGlobalChainNodes,
-  selectRuleChainMembers,
+  createMemberResolver,
+  findCurrentGroupMember,
+  selectChainMembers,
   type ProxyGroupView,
   type ProxyViewV1,
   type ResolvedProxyMember,
 } from '@/types/proxy-view'
-import { debugLog } from '@/utils/debug'
 
-import { filterSort } from './use-filter-sort'
+import { filterSort, isDelayFilter } from './use-filter-sort'
 import {
   DEFAULT_STATE,
   useHeadStateNew,
@@ -43,40 +41,30 @@ export interface IRenderItem {
   testUrl?: string
 }
 
-/**
- * Whether the list about to be drawn contains anything a user would call content.
- *
- * Derived from the list itself rather than predicted beside it. The prediction that used to
- * live in the empty-state model asked a different question in chain mode — whether any
- * Selector or URLTest group existed — which is unrelated to what the chain list is actually
- * built from, so both a false "empty" and a false "not empty" were reachable.
- *
- * A group header alone counts only when the group is visible; every other row is content by
- * definition, including the members of a group that is hidden but expanded.
- */
 export const hasRenderableItems = (
   renderList: readonly IRenderItem[],
 ): boolean => renderList.some((item) => item.type !== 0 || !item.group.hidden)
 
 type GroupCache = {
-  now: string | undefined
-  members: ProxyGroupView['members']
+  group: ProxyGroupView
   headState: HeadState
   col: number
   latencyTimeout: number | undefined
-  /// This group's own delays. Compared by identity so that a test settling in one group
-  /// does not throw away every other group's sorted order.
   delays: DelaySnapshot | undefined
+  occurrences: ResolvedMemberOccurrence[] | undefined
+  projected: ResolvedMemberOccurrence[] | undefined
   items: IRenderItem[]
 }
 
 type RuntimeConfigWithProxySequence = IConfigData & { proxies?: unknown }
 
-const resolveOccurrences = (view: ProxyViewV1, group: ProxyGroupView) =>
-  group.members.map((member, memberIndex) => ({
+const resolveOccurrences = (view: ProxyViewV1, group: ProxyGroupView) => {
+  const resolve = createMemberResolver(view)
+  return group.members.map((member, memberIndex) => ({
     memberIndex,
-    member: resolveMember(view, member),
+    member: resolve(member),
   }))
+}
 
 const memberKey = (
   group: ProxyGroupView,
@@ -110,7 +98,6 @@ const CHAIN_DELAY_GROUP = 'chain-mode'
 const virtualGroup = (members: ProxyGroupView['members']): ProxyGroupView => ({
   name: CHAIN_DELAY_GROUP,
   type: 'Selector',
-  alive: true,
   udp: false,
   xudp: false,
   tfo: false,
@@ -142,88 +129,71 @@ export const useRenderList = (
   )
 
   const chainOccurrences = useMemo(() => {
-    if (!proxyView || !isChainMode) return []
-    if (mode === 'rule' && selectedGroup) {
-      return selectRuleChainMembers(proxyView, selectedGroup)
-    }
-    if (!runtimeConfig) return []
-    return selectGlobalChainNodes(proxyView, runtimeProxies).map(
-      (node, memberIndex) => ({
-        memberIndex,
-        member: {
-          kind: 'node' as const,
-          ref: {
-            kind: 'node' as const,
-            name: node.name,
-            recordId: node.recordId,
-          },
-          node,
-        },
-      }),
-    )
-  }, [
-    isChainMode,
-    mode,
-    proxyView,
-    runtimeConfig,
-    runtimeProxies,
-    selectedGroup,
-  ])
+    if (!proxyView || !isChainMode || !selectedGroup) return []
+    return selectChainMembers(proxyView, selectedGroup, runtimeProxies)
+  }, [isChainMode, proxyView, runtimeProxies, selectedGroup])
 
-  const chainOccurrencesRef = useRef(chainOccurrences)
-  chainOccurrencesRef.current = chainOccurrences
-  const chainDelayGroup =
-    mode === 'rule' && selectedGroup ? selectedGroup : CHAIN_DELAY_GROUP
-  const chainDelayKey = chainOccurrences
-    .map(({ member }) => {
-      if (member.kind !== 'node') return `${member.kind}:${member.ref.name}`
-      const source = member.node.source
-      return source.kind === 'provider'
-        ? `provider:${source.providerName}:${source.proxyName}`
-        : `core:${source.proxyName}`
-    })
-    .join('\u0000')
-
-  useEffect(() => {
-    if (!isChainMode || !chainDelayKey) return
-    const interactable = chainOccurrencesRef.current
-      .map(({ member }) => member)
-      .filter(isInteractableMember)
-    if (interactable.length === 0) return
-
-    const handle = setTimeout(() => {
-      const timeout = verge?.default_latency_timeout || 10000
-      debugLog(`[ChainMode] 开始计算 ${interactable.length} 个节点的延迟`)
-      void delayManager.checkListDelay(interactable, chainDelayGroup, timeout)
-    }, 100)
-
-    return () => {
-      clearTimeout(handle)
-    }
-  }, [
-    chainDelayGroup,
-    chainDelayKey,
-    isChainMode,
-    verge?.default_latency_timeout,
-  ])
-
-  // Every group this list draws, so a test settling in any of them re-sorts that group.
-  const renderedGroupNames = useMemo(() => {
+  const renderGroups = useMemo(() => {
     if (!proxyView) return []
-    if (isChainMode)
-      return selectedGroup ? [selectedGroup] : [CHAIN_DELAY_GROUP]
-    return mode === 'rule' || mode === 'script'
-      ? proxyView.groups.map(({ name }) => name)
-      : proxyView.global
-        ? [proxyView.global.name]
-        : []
-  }, [isChainMode, mode, proxyView, selectedGroup])
+    if (mode === 'rule') {
+      return proxyView.groups.length || !proxyView.global
+        ? proxyView.groups
+        : [proxyView.global]
+    }
+    const { global } = proxyView
+    if (!global) return []
+    const current = findCurrentGroupMember(proxyView, global)?.member
+    return current?.kind === 'group' ? [global, current.group] : [global]
+  }, [mode, proxyView])
+
+  const repeatedNameGroups = useMemo(() => {
+    const repeated = new Set<string>()
+    if (isChainMode) return repeated
+    for (const group of renderGroups) {
+      const names = new Set<string>()
+      if (
+        group.members.some(({ name }) => {
+          if (names.has(name)) return true
+          names.add(name)
+          return false
+        })
+      ) {
+        repeated.add(group.name)
+      }
+    }
+    return repeated
+  }, [isChainMode, renderGroups])
+
+  const renderedGroupNames = useMemo(() => {
+    if (!proxyView || isChainMode) return []
+    return renderGroups
+      .filter((group) => {
+        const state = headStates[group.name] || DEFAULT_STATE
+        return (
+          (state.open || group === proxyView.global) &&
+          (state.sortType === 1 ||
+            isDelayFilter(state.filterText) ||
+            repeatedNameGroups.has(group.name))
+        )
+      })
+      .map(({ name }) => name)
+  }, [headStates, isChainMode, proxyView, renderGroups, repeatedNameGroups])
   const groupDelays = useGroupsDelays(renderedGroupNames)
 
-  const groupCacheRef = useRef<Map<string, GroupCache>>(new Map())
+  const groupCacheRef = useRef<Map<string, GroupCache> | null>(null)
+  const cachedViewRef = useRef(proxyView)
   const prevListRef = useRef<IRenderItem[]>([])
+  const prevGroupItemsRef = useRef<IRenderItem[][]>([])
+  const prevModeRef = useRef(mode)
 
   const renderList = useMemo<IRenderItem[]>(() => {
+    const cache = (groupCacheRef.current ??= new Map())
+    if (cachedViewRef.current !== proxyView) {
+      cache.clear()
+      prevGroupItemsRef.current = []
+      prevListRef.current = []
+      cachedViewRef.current = proxyView
+    }
     if (!proxyView) return []
 
     if (isChainMode) {
@@ -237,7 +207,7 @@ export const useRenderList = (
         selected?.name ?? CHAIN_DELAY_GROUP,
         '',
         0,
-        latencyTimeout,
+        latencyTimeout!,
       )
       if (col > 1) {
         return groupOccurrences(occurrences, col).map((memberCol) => ({
@@ -258,22 +228,13 @@ export const useRenderList = (
       }))
     }
 
-    const useRule = mode === 'rule' || mode === 'script'
-    const renderGroups = useRule
-      ? proxyView.groups
-      : proxyView.global === null
-        ? []
-        : [proxyView.global]
-    const cache = groupCacheRef.current
-    let anyChanged = false
-
-    const retList = renderGroups.flatMap((group) => {
+    const groupItems = renderGroups.map((group) => {
+      const isFlat = group === proxyView.global
       const headState = headStates[group.name] || DEFAULT_STATE
       const cached = cache.get(group.name)
       if (
         cached &&
-        cached.now === group.now &&
-        cached.members === group.members &&
+        cached.group === group &&
         cached.headState === headState &&
         cached.col === col &&
         cached.latencyTimeout === latencyTimeout &&
@@ -282,34 +243,63 @@ export const useRenderList = (
         return cached.items
       }
 
-      anyChanged = true
-      const ret: IRenderItem[] = [
-        {
-          type: 0,
-          key: group.name,
-          group,
-          headState,
-          icon: group.icon,
-          testUrl: group.testUrl,
-        },
-      ]
-
-      if (headState.open || !useRule) {
-        const occurrences = filterSort(
-          resolveOccurrences(proxyView, group),
+      const refreshRepeated =
+        repeatedNameGroups.has(group.name) &&
+        cached?.delays !== groupDelays.get(group.name)
+      let resolved =
+        cached?.group === group && !refreshRepeated
+          ? cached.occurrences
+          : undefined
+      let projected: ResolvedMemberOccurrence[] | undefined
+      if (headState.open || isFlat) {
+        resolved ??= resolveOccurrences(proxyView, group)
+        projected = filterSort(
+          resolved,
           group.name,
           headState.filterText,
           headState.sortType,
-          latencyTimeout,
+          latencyTimeout!,
           {
             matchCase: headState.filterMatchCase,
             matchWholeWord: headState.filterMatchWholeWord,
             useRegularExpression: headState.filterUseRegularExpression,
           },
         )
-        if (!useRule) {
-          ret.push({ type: 1, key: `head-${group.name}`, group, headState })
+        if (
+          !refreshRepeated &&
+          cached?.group === group &&
+          cached.headState === headState &&
+          cached.col === col &&
+          cached.projected?.length === projected.length &&
+          projected.every(
+            (member, index) => member === cached.projected?.[index],
+          )
+        ) {
+          cache.set(group.name, {
+            ...cached,
+            latencyTimeout,
+            delays: groupDelays.get(group.name),
+          })
+          return cached.items
         }
+      } else {
+        resolved = undefined
+      }
+
+      const ret: IRenderItem[] = [
+        isFlat
+          ? { type: 1, key: `head-${group.name}`, group, headState }
+          : {
+              type: 0,
+              key: group.name,
+              group,
+              headState,
+              icon: group.icon!,
+              testUrl: group.testUrl!,
+            },
+      ]
+      if (projected) {
+        const occurrences = projected
         if (occurrences.length === 0) {
           ret.push({ type: 3, key: `empty-${group.name}`, group, headState })
         } else if (col > 1) {
@@ -337,21 +327,36 @@ export const useRenderList = (
       }
 
       cache.set(group.name, {
-        now: group.now,
-        members: group.members,
+        group,
         headState,
         col,
-        latencyTimeout,
+        latencyTimeout: latencyTimeout!,
         delays: groupDelays.get(group.name),
+        occurrences: resolved,
+        projected,
         items: ret,
       })
       return ret
     })
 
-    const filtered = !useRule
-      ? retList.slice(1)
-      : retList.filter((item) => !item.group.hidden)
-    if (!anyChanged && prevListRef.current.length === filtered.length) {
+    if (
+      prevModeRef.current === mode &&
+      prevGroupItemsRef.current.length === groupItems.length &&
+      groupItems.every(
+        (items, index) => items === prevGroupItemsRef.current[index],
+      )
+    ) {
+      return prevListRef.current
+    }
+    prevModeRef.current = mode
+    prevGroupItemsRef.current = groupItems
+    const retList = groupItems.flat()
+    const filtered =
+      mode === 'rule' ? retList.filter((item) => !item.group.hidden) : retList
+    if (
+      prevListRef.current.length === filtered.length &&
+      filtered.every((item, index) => item === prevListRef.current[index])
+    ) {
       return prevListRef.current
     }
     prevListRef.current = filtered
@@ -365,6 +370,8 @@ export const useRenderList = (
     latencyTimeout,
     mode,
     proxyView,
+    renderGroups,
+    repeatedNameGroups,
     selectedGroup,
   ])
 

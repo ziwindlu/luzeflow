@@ -113,6 +113,8 @@
           "updateGeoData": "GeoData яңарту",
           "tunnels": {
             "title": "Tunnel İdäräse",
+            "forwarding": "Port forwarding",
+            "description": "Forward a local TCP or UDP port to a specific host and port.",
             "localAddr": "Urınçı Adres",
             "localPort": "Urınçı Port",
             "targetAddr": "Максат адресы",
@@ -290,6 +292,9 @@
       },
       "messages": {
         "portInUse": "Port {{port}} is already in use",
+        "runningPort": "Хәзер {{port}} порты кулланыла",
+        "duplicatePort": "Кабызылган тыңлаучылар төрле портлар кулланырга тиеш",
+        "invalidPort": "1 белән 65535 арасындагы порт номерын кертегез",
         "saved": "Port settings saved",
         "saveFailed": "Failed to save port settings",
         "automaticFallback": "Port {{oldPort}} was in use, so this session runs on {{newPort}}. Your setting is unchanged and {{oldPort}} is retried on the next start.",
@@ -302,6 +307,11 @@
       "variants": {
         "release": "Рәсми версия",
         "alpha": "Альфа-версия"
+      },
+      "download": {
+        "title": "Ядроны йөкләү",
+        "message": "{{name}} кушымта белән бергә килми, куллану алдыннан аны йөкләргә кирәк.",
+        "confirm": "Йөкләү"
       }
     },
     "liteMode": {
@@ -408,6 +418,7 @@
         "appLogMaxSize": "App Log Max Size",
         "appLogMaxCount": "App Log Max Count",
         "autoCloseConnections": "Тоташуларны автоматик ябу",
+        "autoSwitchSelectorGroup": "Select төркемен автоматик күчерү",
         "autoCheckUpdate": "Яңартуларны автоматик тикшерү",
         "enableBuiltinEnhanced": "Эчке камилләштерүне кабызу",
         "proxyLayoutColumns": "Прокси күрсәтү баганалары саны",
@@ -419,6 +430,7 @@
       },
       "tooltips": {
         "autoCloseConnections": "Прокси төркеме яисә режимын үзгәрткәндә актив тоташуларны өзү",
+        "autoSwitchSelectorGroup": "Кагыйдәләр режимында кагыйдәләр трафигы үтми торган төркемдә төен сайлаганда, аны эченә алган беренче select төркеме дә шул төркемгә күчә",
         "enableBuiltinEnhanced": "Конфигурация файлы белән туры килә торган өстәмә оптимизация",
         "autoDelayDetection": "Фон режимында хәзерге төен тоткарлыгын периодик тикшерә",
         "defaultLatencyTest": "Бу фәкать клиентның HTTP сораулары тесты өчен кулланыла, конфигурация файлына йогынты ясамый"
@@ -440,7 +452,6 @@
         "update": "Яңарту"
       },
       "messages": {
-        "breakChangeError": "Бу зур яңарту, ул кушымта эчендә яңартылмый. Борып алып ташлап, яңадан урнаштыру сорала.",
         "available": "Яңа версия бар"
       },
       "alerts": {
@@ -482,6 +493,56 @@
         "editPac": "Үзгәртү PAC"
       }
     },
+    "tailscale": {
+      "title": "Tailscale",
+      "description": "Connect to a private network or use an exit node.",
+      "routing": {
+        "title": "How is traffic routed?",
+        "order": "Only traffic reaching Mihomo is affected. In Rule mode, your prepended rules take priority, then the first matching row below applies.",
+        "devices": "Tailscale device IPs\ne.g. 100.90.8.20",
+        "domains": "Configured MagicDNS names",
+        "networks": "Added IPs and subnets",
+        "other": "Other traffic",
+        "matched": "Matches an existing rule",
+        "original": "Existing rules\nDirect, proxy or block",
+        "lan": "Local network",
+        "exit": "Tailscale exit node",
+        "skip": "This skips subscription rules, including blocks.",
+        "offline": "If Tailscale is unavailable, traffic sent to it fails without switching to a regular proxy or direct connection.",
+        "disabled": "With Tailscale off, your existing rules apply. By default, enabling it sends only Tailscale device IPs through the private network."
+      },
+      "exitMode": "Exit node",
+      "exitOff": "Off",
+      "exitFallback": "Unmatched traffic only",
+      "exitAll": "All traffic",
+      "fallbackHint": "Use the exit node for the final MATCH rule. Earlier rules still apply.",
+      "allHint": "After your prepended rules and private routes, all captured traffic uses the exit node. This skips subscription rules, including blocking rules.",
+      "exitNode": "Exit node IP or auto:any",
+      "exitHint": "Enter an approved exit node’s Tailscale IP or use auto:any for automatic selection.",
+      "allowLan": "Bypass the exit node for local LAN access",
+      "exitFailed": "Could not select this exit node. Check its address and approval in your tailnet.",
+      "exitSelected": "Configured exit node {{node}}. A tailnet connection alone does not verify internet access.",
+      "enable": "Enable private network",
+      "hostname": "Device name",
+      "server": "Control server (optional)",
+      "keyHint": "Leave blank for browser sign-in. The same server and device name reuse the saved identity. Use a new name to register another device.",
+      "defaultRanges": "Route Tailscale device addresses",
+      "suffix": "MagicDNS suffix (optional)",
+      "dnsDisabled": "Mihomo DNS сүндерелгән. Җайланма исеме буенча адрес табылмаса, Mihomo DNS хезмәтен кабызыгыз яки җайланманың IP адресын кулланыгыз.",
+      "routes": "Additional device or subnet CIDRs",
+      "acceptRoutes": "Accept advertised subnet routes for the listed destinations",
+      "mode": "Private routing requires Rule mode. Global and Direct skip these rules.",
+      "tunHint": "Only traffic captured by Mihomo is routed. Enable TUN for apps and private addresses that bypass the system proxy. If this installs the service, save here again to sign in.",
+      "conflict": "These ranges overlap local interfaces. Check for another VPN or the Tailscale app before continuing.",
+      "override": "Use these routes",
+      "starting": "Configuration saved. Starting Tailscale…",
+      "login": "Sign in to join your private network.",
+      "openLogin": "Sign in with browser",
+      "connected": "Tailscale is connected.",
+      "approval": "Waiting for device approval by the network administrator.",
+      "authorized": "Signed in. Waiting for Tailscale to finish connecting.",
+      "unknown": "Connection unconfirmed. Check the core logs and test a device on your network."
+    },
     "tun": {
       "title": "Tun режимы (виртуаль челтәр адаптеры)",
       "fields": {
@@ -492,11 +553,13 @@
         "strictRoute": "Катгый маршрутлау",
         "autoDetectInterface": "Интерфейсны автоматик ачыклау",
         "dnsHijack": "DNS'ны үзгәртеп тоту (hijack)",
+        "dnsMode": "DNS режиме",
         "mtu": "MTU (макс. тапшыру берәмлеге)",
         "autoRedirect": "Auto Redirect"
       },
       "tooltips": {
         "dnsHijack": "Please use , to separate multiple DNS servers",
+        "dnsMode": "Auto иске тәртипне саклый; hijack өчен Windows'ta Катгый маршрутлау яки Linux'ta Auto Redirect кирәк",
         "autoRedirect": "Automatically configures nftables/iptables TCP redirects"
       },
       "messages": {
@@ -508,6 +571,7 @@
     "dns": {
       "dialog": {
         "title": "DNS Overwrite",
+        "profileScope": "DNS көйләүләрен алыштыру күчергеченең хәле һәр профиль өчен аерым саклана һәм шул профильгә генә кагыла.",
         "warning": "If you are not familiar with these settings, please do not modify them and keep DNS Overwrite disabled"
       },
       "protection": {
@@ -654,6 +718,7 @@
         "modeUpdateFailed": "Прокси режимын үзгәртеп булмады",
         "restartFailed": "Ядрону яңадан башлап булмады",
         "startFailed": "Ядрону башлап булмады",
+        "serviceCoreStopped": "Хезмәт эшләткән ядро көтмәгәндә туктады",
         "stopFailed": "Ядрону туктатып булмады"
       },
       "clashService": {
@@ -661,7 +726,8 @@
         "uninstallFailed": "Хезмәтне бетереп булмады",
         "reinstallFailed": "Хезмәтне яңадан урнаштырып булмады",
         "repairFailed": "Хезмәтне төзәтеп булмады",
-        "sidecarFailed": "Sidecar белән дәвам итеп булмады"
+        "sidecarFailed": "Sidecar белән дәвам итеп булмады",
+        "coreAlreadyRunning": "Төшне башлап булмый: төш процессы инде эшли. Тиешле кушымтаны ябыгыз яки калган процессны тәмамлагыз һәм яңадан сынап карагыз. Проблема хәл ителмәсә, санакны яңадан кабызыгыз."
       },
       "sysproxy": {
         "privilegeRequired": "Система проксиен көйләп булмый: хокуклар җитмәгәнгә күрә macOS бу үзгәрешне кире какты. Clash Verge хезмәтен урнаштырыгыз; әгәр сез администратор булсагыз, Система көйләнмәләре → Шәхсилек вә иминлек бүлегенең өстәмә параметрларында, система дәрәҗәсендәге көйләнмәләр өчен администратор паролен таләп итүне сүндерә аласыз.",
@@ -679,10 +745,17 @@
         "alreadyLatestVersion": "Сез инде ядроның соңгы версиясен кулланасыз",
         "changeSuccess": "Ядро уңышлы алыштырылды",
         "changeFailed": "Ядро алыштыру уңышсыз булды",
+        "coreFallback": "Mihomo Alpha инде кушымта белән бергә килми, шуңа күрә Mihomo ядросына күчерелде. Аны йөкләү өчен Clash ядросы көйләүләрендә яңадан сайлагыз.",
         "geoDataUpdated": "GeoData яңартылды"
       },
       "clashService": {
+        "appDataNotOwned": "Хезмәт төшне эшләтеп җибәрүдән баш тартты, чөнки дисктагы кушымта мәгълүматлары папкасының хуҗасы сезнең хисап язмасы түгел (өй папкасы тышкы дискта булганда еш очрый). Хезмәтне төзәтү моны хәл итмәячәк. Бу боерыкны терминалда башкарыгыз, аннары кушымтаны яңадан җибәрегез:",
         "installSuccess": "Сервис уңышлы урнаштырылды",
+        "permissionFallback": "{{reason}} Sidecar режимына күчелде; TUN өчен администратор хокуклары кирәк. Күрсәтмәләр буенча төзәтеп, хезмәтне яңадан урнаштырыгыз яки хезмәтне урнаштырмыйча кушымтаны администратор булып эшләтегез.",
+        "permissionWritableReason": "Гади хисап язмалары төш файлларын яки өске папканы үзгәртә ала, шуңа күрә хезмәт төшне югары хокуклар белән эшләтүдән баш тартты.",
+        "permissionRejectedReason": "Хезмәт төш файлларын һәм папкаларын югары хокуклар белән имин эшләтеп булачагын раслый алмады.",
+        "permissionRepairGuide": "Төзәтү күрсәтмәләрен карау",
+        "sidecarFallback": "Хезмәт төшне эшләтеп җибәрә алмады. Эш Sidecar режимында дәвам итә; хезмәт һаман да эшләми.",
         "uninstallSuccess": "Сервис уңышлы салдырылды"
       },
       "updater": {
@@ -700,5 +773,12 @@
       "installing": "Хезмәт урнаштырыла...",
       "uninstalling": "Uninstalling Service..."
     }
+  },
+  "search": {
+    "placeholder": "Көйләүләрне эзләү",
+    "clear": "Эзләүне чистарту",
+    "back": "Нәтиҗәләргә кайту",
+    "results": "Эзләү нәтиҗәләре",
+    "empty": "Көйләүләр табылмады"
   }
 }

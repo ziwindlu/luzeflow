@@ -4,11 +4,10 @@ import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useNavigate } from 'react-router'
 
-import { runStateQueryKey } from '@/hooks/use-system-state'
 import { useAppRefreshers } from '@/providers/app-data-context'
 import { openLogsDir, restartCore } from '@/services/cmds'
-import { showNotice } from '@/services/notice-service'
-import { revalidateQuery } from '@/services/query-client'
+import { mutate } from '@/services/mutate'
+import { useAppReads } from '@/store/app-store-context'
 
 import type { ProxyEmptyStateReason } from './proxy-empty-state-model'
 
@@ -20,15 +19,15 @@ export const ProxyEmptyState = ({ reason }: Props) => {
   const { t } = useTranslation()
   const navigate = useNavigate()
   const { refreshProxy } = useAppRefreshers()
+  const { readRunState } = useAppReads()
   const [isRestarting, setIsRestarting] = useState(false)
 
   const handleRestart = useLockFn(async () => {
     setIsRestarting(true)
     try {
-      await restartCore()
-      await Promise.all([refreshProxy(), revalidateQuery(runStateQueryKey)])
-    } catch (error) {
-      showNotice.error(error)
+      await mutate(() => restartCore(), { id: 'restart-core' })
+      await Promise.all([refreshProxy(), readRunState()])
+    } catch {
     } finally {
       setIsRestarting(false)
     }

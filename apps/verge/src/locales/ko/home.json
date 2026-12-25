@@ -63,6 +63,7 @@
         "settings": "설정"
       },
       "badges": {
+        "notRunning": "코어 실행 중이 아님",
         "adminMode": "관리자 모드",
         "serviceMode": "서비스 모드",
         "sidecarMode": "사용자 모드",
@@ -75,7 +76,7 @@
         "ip": "IP",
         "asn": "ASN",
         "isp": "ISP",
-        "org": "ORG",
+        "org": "조직",
         "location": "위치",
         "timezone": "시간대",
         "autoRefresh": "자동 새로고침",
@@ -97,6 +98,9 @@
         "directMode": "직접 모드",
         "group": "그룹",
         "proxy": "프록시",
+        "ruleTarget": "규칙 대상",
+        "defaultRoute": "기본",
+        "ruleCount": "규칙 {{count}}개",
         "noActiveNode": "활성 프록시 노드 없음"
       },
       "status": {

@@ -21,6 +21,7 @@ import {
   memo,
   useCallback,
   useEffect,
+  useEffectEvent,
   useReducer,
   useRef,
   useState,
@@ -39,13 +40,19 @@ import {
   updateProfile,
   viewProfile,
 } from '@/services/cmds'
+import { mutate } from '@/services/mutate'
 import { showNotice } from '@/services/notice-service'
-import { useLoadingCache, useSetLoadingCache } from '@/services/states'
+import {
+  useProfileLoadingCache,
+  useSetProfileLoading,
+} from '@/store/app-store-context'
 import type { TranslationKey } from '@/types/generated/i18n-keys'
 import { debugLog } from '@/utils/debug'
+import { isValidUrl } from '@/utils/network'
 import { openExternalUrl } from '@/utils/open-external-url'
 import parseTraffic from '@/utils/parse-traffic'
 
+import { EnhanceHint } from './enhance-hint'
 import { ProfileBox } from './profile-box'
 import { ProxiesEditorViewer } from './proxies-editor-viewer'
 import { QrViewer } from './qr-viewer'
@@ -54,6 +61,31 @@ const round = keyframes`
   to { transform: rotate(360deg); }
 `
 
+type ContextMenuItem = {
+  label: string
+  handler: () => void | Promise<void>
+  disabled: boolean
+}
+
+const menuLabels: Record<string, TranslationKey> = {
+  home: 'profiles.components.menu.home',
+  select: 'profiles.components.menu.select',
+  shareQrCode: 'profiles.components.menu.shareQrCode',
+  editInfo: 'profiles.components.menu.editInfo',
+  editFile: 'profiles.components.menu.editFile',
+  editRules: 'profiles.components.menu.editRules',
+  editProxies: 'profiles.components.menu.editProxies',
+  editGroups: 'profiles.components.menu.editGroups',
+  extendConfig: 'profiles.components.menu.extendConfig',
+  extendScript: 'profiles.components.menu.extendScript',
+  openFile: 'profiles.components.menu.openFile',
+  update: 'profiles.components.menu.update',
+  updateViaProxy: 'profiles.components.menu.updateViaProxy',
+  delete: 'shared.actions.delete',
+} as const
+
+const EMPTY_CONTEXT_MENU: ContextMenuItem[] = []
+
 export interface ProfileItemProps {
   id: string
   index: number
@@ -61,13 +93,13 @@ export interface ProfileItemProps {
   activating: boolean
   itemData: IProfileItem
   mutateProfiles: () => Promise<void>
-  onSelect: (force: boolean) => void
-  onEdit: () => void
-  onSave?: (prev?: string, curr?: string) => void
-  onDelete: () => void
+  onSelect: (uid: string, force: boolean) => void
+  onEdit: (item: IProfileItem) => void
+  onSave?: (uid: string, prev?: string, curr?: string) => void
+  onDelete: (uid: string) => void
   batchMode?: boolean
   isSelected?: boolean
-  onSelectionChange?: () => void
+  onSelectionChange?: (uid: string) => void
   timerUpdateRevision: number
   completedUpdateRevision: number
 }
@@ -103,28 +135,19 @@ const ProfileItemBase = (props: ProfileItemProps) => {
   const { t } = useTranslation()
   const [anchorEl, setAnchorEl] = useState<HTMLElement | null>(null)
   const [position, setPosition] = useState({ left: 0, top: 0 })
-  const loadingCache = useLoadingCache()
-  const setLoadingCache = useSetLoadingCache()
+  const loadingCache = useProfileLoadingCache()
+  const setProfileLoading = useSetProfileLoading()
 
   const [showNextUpdate, setShowNextUpdate] = useState(false)
-  const showNextUpdateRef = useRef(false)
   const [nextUpdateTime, setNextUpdateTime] = useState('')
   const refreshTimeoutRef = useRef<ReturnType<typeof setTimeout> | undefined>(
     undefined,
   )
   const setLoading = useCallback(
     (loading: boolean) => {
-      setLoadingCache((cache) => {
-        const next = new Set(cache)
-        if (loading) {
-          next.add(itemData.uid)
-        } else {
-          next.delete(itemData.uid)
-        }
-        return next
-      })
+      setProfileLoading([itemData.uid!], loading)
     },
-    [itemData.uid, setLoadingCache],
+    [itemData.uid, setProfileLoading],
   )
 
   const { uid, name = 'Profile', extra, updated = 0, option } = itemData
@@ -142,7 +165,7 @@ const ProfileItemBase = (props: ProfileItemProps) => {
             debugLog(`强制刷新定时器任务`)
           }
 
-          const nextUpdate = await getNextUpdateTime(itemData.uid)
+          const nextUpdate = await getNextUpdateTime(itemData.uid!)
           debugLog(`获取到下次更新时间结果:`, nextUpdate)
 
           if (nextUpdate) {
@@ -199,19 +222,15 @@ const ProfileItemBase = (props: ProfileItemProps) => {
     e.stopPropagation()
 
     if (!showNextUpdate) {
-      fetchNextUpdateTime()
+      void fetchNextUpdateTime()
     }
 
     setShowNextUpdate(!showNextUpdate)
   }
 
   useEffect(() => {
-    showNextUpdateRef.current = showNextUpdate
-  }, [showNextUpdate])
-
-  useEffect(() => {
     if (showNextUpdate) {
-      fetchNextUpdateTime()
+      void fetchNextUpdateTime()
     }
   }, [
     fetchNextUpdateTime,
@@ -220,14 +239,16 @@ const ProfileItemBase = (props: ProfileItemProps) => {
     updated,
   ])
 
+  const isNextUpdateShown = useEffectEvent(() => showNextUpdate)
+
   useEffect(() => {
-    if (timerUpdateRevision === 0 || !showNextUpdateRef.current) return
+    if (timerUpdateRevision === 0 || !isNextUpdateShown()) return
 
     if (refreshTimeoutRef.current !== undefined) {
       clearTimeout(refreshTimeoutRef.current)
     }
     refreshTimeoutRef.current = window.setTimeout(() => {
-      fetchNextUpdateTime(true)
+      void fetchNextUpdateTime(true)
     }, 1000)
 
     return () => {
@@ -238,16 +259,16 @@ const ProfileItemBase = (props: ProfileItemProps) => {
   }, [fetchNextUpdateTime, timerUpdateRevision])
 
   useEffect(() => {
-    if (completedUpdateRevision === 0 || !showNextUpdateRef.current) return
-    fetchNextUpdateTime()
+    if (completedUpdateRevision === 0 || !isNextUpdateShown()) return
+    void fetchNextUpdateTime()
   }, [completedUpdateRevision, fetchNextUpdateTime])
 
   const hasUrl = !!itemData.url
-  const hasExtra = !!extra // only subscription url has extra info
-  const hasHome = !!itemData.home // only subscription url has home page
+  const hasExtra = !!extra
+  const hasHome = !!itemData.home
 
   const { upload = 0, download = 0, total = 0 } = extra ?? {}
-  const from = parseUrl(itemData.url)
+  const from = parseUrl(itemData.url!)
   const description = itemData.desc
   const expire = parseExpire(extra?.expire)
   const progress = Math.min(
@@ -255,7 +276,7 @@ const ProfileItemBase = (props: ProfileItemProps) => {
     100,
   )
 
-  const loading = loadingCache.has(itemData.uid)
+  const loading = loadingCache.has(itemData.uid!)
 
   const [, forceRefresh] = useReducer((value: number) => value + 1, 0)
   useEffect(() => {
@@ -265,7 +286,7 @@ const ProfileItemBase = (props: ProfileItemProps) => {
 
     const handler = () => {
       const now = Date.now()
-      const lastUpdate = updated * 1000
+      const lastUpdate = updated! * 1000
       if (now - lastUpdate >= 24 * 36e5) return
 
       const wait = now - lastUpdate >= 36e5 ? 30e5 : 5e4
@@ -295,7 +316,7 @@ const ProfileItemBase = (props: ProfileItemProps) => {
   const [confirmOpen, setConfirmOpen] = useState(false)
   const [qrOpen, setQrOpen] = useState(false)
 
-  const loadProfileDocument = useCallback(() => readProfileFile(uid), [uid])
+  const loadProfileDocument = useCallback(() => readProfileFile(uid!), [uid])
   const loadMergeDocument = useCallback(
     () => readProfileFile(option?.merge ?? ''),
     [option?.merge],
@@ -307,14 +328,17 @@ const ProfileItemBase = (props: ProfileItemProps) => {
 
   const profileDocument = useEditorDocument({
     open: fileOpen,
+    setOpen: setFileOpen,
     load: loadProfileDocument,
   })
   const mergeDocument = useEditorDocument({
     open: mergeOpen,
+    setOpen: setMergeOpen,
     load: loadMergeDocument,
   })
   const scriptDocument = useEditorDocument({
     open: scriptOpen,
+    setOpen: setScriptOpen,
     load: loadScriptDocument,
   })
 
@@ -326,7 +350,7 @@ const ProfileItemBase = (props: ProfileItemProps) => {
 
   const onEditInfo = () => {
     setAnchorEl(null)
-    onEdit()
+    onEdit(itemData)
   }
 
   const onShareQrCode = () => {
@@ -366,21 +390,17 @@ const ProfileItemBase = (props: ProfileItemProps) => {
 
   const onForceSelect = () => {
     setAnchorEl(null)
-    onSelect(true)
+    onSelect(id, true)
   }
 
   const onOpenFile = useLockFn(async () => {
     setAnchorEl(null)
-    try {
-      await viewProfile(itemData.uid)
-    } catch (err) {
-      showNotice.error(err)
-    }
+    await mutate(() => viewProfile(itemData.uid!), {
+      id: 'view-profile',
+      errorNotice: false,
+    })
   })
 
-  /// 0 不使用任何代理
-  /// 1 使用订阅好的代理
-  /// 2 至少使用一个代理，根据订阅，如果没订阅，默认使用系统代理
   const onUpdate = useLockFn(async (type: 0 | 1 | 2): Promise<void> => {
     setAnchorEl(null)
     setLoading(true)
@@ -401,184 +421,172 @@ const ProfileItemBase = (props: ProfileItemProps) => {
 
     try {
       const payload = Object.keys(option).length > 0 ? option : undefined
-      await updateProfile(itemData.uid, payload)
+      await mutate(() => updateProfile(itemData.uid!, payload), {
+        id: `update-profile:${itemData.uid}`,
+        errorNotice: false,
+      })
 
-      void mutateProfiles()
+      mutateProfiles().catch(console.error)
     } catch {
     } finally {
       setLoading(false)
     }
   })
 
-  type ContextMenuItem = {
-    label: string
-    handler: () => void
-    disabled: boolean
-  }
-
-  const menuLabels: Record<string, TranslationKey> = {
-    home: 'profiles.components.menu.home',
-    select: 'profiles.components.menu.select',
-    shareQrCode: 'profiles.components.menu.shareQrCode',
-    editInfo: 'profiles.components.menu.editInfo',
-    editFile: 'profiles.components.menu.editFile',
-    editRules: 'profiles.components.menu.editRules',
-    editProxies: 'profiles.components.menu.editProxies',
-    editGroups: 'profiles.components.menu.editGroups',
-    extendConfig: 'profiles.components.menu.extendConfig',
-    extendScript: 'profiles.components.menu.extendScript',
-    openFile: 'profiles.components.menu.openFile',
-    update: 'profiles.components.menu.update',
-    updateViaProxy: 'profiles.components.menu.updateViaProxy',
-    delete: 'shared.actions.delete',
-  } as const
-
-  const urlModeMenu: ContextMenuItem[] = [
-    ...(hasHome
-      ? [
-          {
-            label: menuLabels.home,
-            handler: onOpenHome,
-            disabled: false,
-          } satisfies ContextMenuItem,
-        ]
-      : []),
-    {
-      label: menuLabels.select,
-      handler: onForceSelect,
-      disabled: false,
-    },
-    {
-      label: menuLabels.shareQrCode,
-      handler: onShareQrCode,
-      disabled: false,
-    },
-    {
-      label: menuLabels.editInfo,
-      handler: onEditInfo,
-      disabled: false,
-    },
-    {
-      label: menuLabels.editFile,
-      handler: onEditFile,
-      disabled: false,
-    },
-    {
-      label: menuLabels.editRules,
-      handler: onEditRules,
-      disabled: !option?.rules,
-    },
-    {
-      label: menuLabels.editProxies,
-      handler: onEditProxies,
-      disabled: !option?.proxies,
-    },
-    {
-      label: menuLabels.editGroups,
-      handler: onEditGroups,
-      disabled: !option?.groups,
-    },
-    {
-      label: menuLabels.extendConfig,
-      handler: onEditMerge,
-      disabled: !option?.merge,
-    },
-    {
-      label: menuLabels.extendScript,
-      handler: onEditScript,
-      disabled: !option?.script,
-    },
-    {
-      label: menuLabels.openFile,
-      handler: onOpenFile,
-      disabled: false,
-    },
-    {
-      label: menuLabels.update,
-      handler: () => onUpdate(0),
-      disabled: false,
-    },
-    {
-      label: menuLabels.updateViaProxy,
-      handler: () => onUpdate(2),
-      disabled: false,
-    },
-    {
-      label: menuLabels.delete,
-      handler: () => {
-        setAnchorEl(null)
-        if (batchMode) {
-          if (onSelectionChange) {
-            onSelectionChange()
-          }
-        } else {
-          setConfirmOpen(true)
-        }
-      },
-      disabled: false,
-    },
-  ]
-  const fileModeMenu: ContextMenuItem[] = [
-    {
-      label: menuLabels.select,
-      handler: onForceSelect,
-      disabled: false,
-    },
-    {
-      label: menuLabels.editInfo,
-      handler: onEditInfo,
-      disabled: false,
-    },
-    {
-      label: menuLabels.editFile,
-      handler: onEditFile,
-      disabled: false,
-    },
-    {
-      label: menuLabels.editRules,
-      handler: onEditRules,
-      disabled: !option?.rules,
-    },
-    {
-      label: menuLabels.editProxies,
-      handler: onEditProxies,
-      disabled: !option?.proxies,
-    },
-    {
-      label: menuLabels.editGroups,
-      handler: onEditGroups,
-      disabled: !option?.groups,
-    },
-    {
-      label: menuLabels.extendConfig,
-      handler: onEditMerge,
-      disabled: !option?.merge,
-    },
-    {
-      label: menuLabels.extendScript,
-      handler: onEditScript,
-      disabled: !option?.script,
-    },
-    {
-      label: menuLabels.openFile,
-      handler: onOpenFile,
-      disabled: false,
-    },
-    {
-      label: menuLabels.delete,
-      handler: () => {
-        setAnchorEl(null)
-        if (batchMode) {
-          if (onSelectionChange) {
-            onSelectionChange()
-          }
-        } else {
-          setConfirmOpen(true)
-        }
-      },
-      disabled: false,
-    },
-  ]
+  const menuItems: ContextMenuItem[] =
+    anchorEl === null
+      ? EMPTY_CONTEXT_MENU
+      : hasUrl
+        ? [
+            ...(hasHome
+              ? [
+                  {
+                    label: menuLabels.home,
+                    handler: onOpenHome,
+                    disabled: false,
+                  } satisfies ContextMenuItem,
+                ]
+              : []),
+            {
+              label: menuLabels.select,
+              handler: onForceSelect,
+              disabled: false,
+            },
+            {
+              label: menuLabels.shareQrCode,
+              handler: onShareQrCode,
+              disabled: false,
+            },
+            {
+              label: menuLabels.editInfo,
+              handler: onEditInfo,
+              disabled: false,
+            },
+            {
+              label: menuLabels.editFile,
+              handler: onEditFile,
+              disabled: false,
+            },
+            {
+              label: menuLabels.editRules,
+              handler: onEditRules,
+              disabled: !option?.rules,
+            },
+            {
+              label: menuLabels.editProxies,
+              handler: onEditProxies,
+              disabled: !option?.proxies,
+            },
+            {
+              label: menuLabels.editGroups,
+              handler: onEditGroups,
+              disabled: !option?.groups,
+            },
+            {
+              label: menuLabels.extendConfig,
+              handler: onEditMerge,
+              disabled: !option?.merge,
+            },
+            {
+              label: menuLabels.extendScript,
+              handler: onEditScript,
+              disabled: !option?.script,
+            },
+            {
+              label: menuLabels.openFile,
+              handler: onOpenFile,
+              disabled: false,
+            },
+            {
+              label: menuLabels.update,
+              handler: () => {
+                void onUpdate(0)
+              },
+              disabled: false,
+            },
+            {
+              label: menuLabels.updateViaProxy,
+              handler: () => {
+                void onUpdate(2)
+              },
+              disabled: false,
+            },
+            {
+              label: menuLabels.delete,
+              handler: () => {
+                setAnchorEl(null)
+                if (batchMode) {
+                  if (onSelectionChange) {
+                    onSelectionChange(id)
+                  }
+                } else {
+                  setConfirmOpen(true)
+                }
+              },
+              disabled: false,
+            },
+          ]
+        : [
+            {
+              label: menuLabels.select,
+              handler: onForceSelect,
+              disabled: false,
+            },
+            {
+              label: menuLabels.editInfo,
+              handler: onEditInfo,
+              disabled: false,
+            },
+            {
+              label: menuLabels.editFile,
+              handler: onEditFile,
+              disabled: false,
+            },
+            {
+              label: menuLabels.editRules,
+              handler: onEditRules,
+              disabled: !option?.rules,
+            },
+            {
+              label: menuLabels.editProxies,
+              handler: onEditProxies,
+              disabled: !option?.proxies,
+            },
+            {
+              label: menuLabels.editGroups,
+              handler: onEditGroups,
+              disabled: !option?.groups,
+            },
+            {
+              label: menuLabels.extendConfig,
+              handler: onEditMerge,
+              disabled: !option?.merge,
+            },
+            {
+              label: menuLabels.extendScript,
+              handler: onEditScript,
+              disabled: !option?.script,
+            },
+            {
+              label: menuLabels.openFile,
+              handler: onOpenFile,
+              disabled: false,
+            },
+            {
+              label: menuLabels.delete,
+              handler: () => {
+                setAnchorEl(null)
+                if (batchMode) {
+                  if (onSelectionChange) {
+                    onSelectionChange(id)
+                  }
+                } else {
+                  setConfirmOpen(true)
+                }
+              },
+              disabled: false,
+            },
+          ]
 
   const boxStyle = {
     height: 26,
@@ -587,37 +595,46 @@ const ProfileItemBase = (props: ProfileItemProps) => {
     justifyContent: 'space-between',
   }
 
-  const handleSaveProfileDocument = useLockFn(async () => {
+  const handleSaveProfileDocument = async () => {
     const currentValue = profileDocument.value
-    if (!(await saveProfileFile(uid, currentValue))) {
-      await profileDocument.reload()
-      return
-    }
-    onSave?.(profileDocument.savedValue, currentValue)
+    const result = await mutate(() => saveProfileFile(uid!, currentValue), {
+      id: `save-profile-file:${uid}`,
+      errorNotice: false,
+    })
+    if (!result.ok || !result.value) return false
+    onSave?.(id, profileDocument.savedValue, currentValue)
     profileDocument.markSaved(currentValue)
-  })
+    return true
+  }
 
-  const handleSaveMergeDocument = useLockFn(async () => {
+  const handleSaveMergeDocument = async () => {
     const mergeUid = option?.merge ?? ''
     const currentValue = mergeDocument.value
-    if (!(await saveProfileFile(mergeUid, currentValue))) {
-      await mergeDocument.reload()
-      return
-    }
-    onSave?.(mergeDocument.savedValue, currentValue)
+    const result = await mutate(() => saveProfileFile(mergeUid, currentValue), {
+      id: `save-profile-file:${mergeUid}`,
+      errorNotice: false,
+    })
+    if (!result.ok || !result.value) return false
+    onSave?.(id, mergeDocument.savedValue, currentValue)
     mergeDocument.markSaved(currentValue)
-  })
+    return true
+  }
 
-  const handleSaveScriptDocument = useLockFn(async () => {
+  const handleSaveScriptDocument = async () => {
     const scriptUid = option?.script ?? ''
     const currentValue = scriptDocument.value
-    if (!(await saveProfileFile(scriptUid, currentValue))) {
-      await scriptDocument.reload()
-      return
-    }
-    onSave?.(scriptDocument.savedValue, currentValue)
+    const result = await mutate(
+      () => saveProfileFile(scriptUid, currentValue),
+      {
+        id: `save-profile-file:${scriptUid}`,
+        errorNotice: false,
+      },
+    )
+    if (!result.ok || !result.value) return false
+    onSave?.(id, scriptDocument.savedValue, currentValue)
     scriptDocument.markSaved(currentValue)
-  })
+    return true
+  }
 
   return (
     <Box ref={setElement} sx={{ position: 'relative', borderRadius: '8px' }}>
@@ -629,7 +646,7 @@ const ProfileItemBase = (props: ProfileItemProps) => {
             e.stopPropagation()
             return
           }
-          onSelect(false)
+          onSelect(id, false)
         }}
         onContextMenu={(event) => {
           const { clientX, clientY } = event
@@ -670,7 +687,7 @@ const ProfileItemBase = (props: ProfileItemProps) => {
                 onClick={(e) => {
                   e.stopPropagation()
                   if (onSelectionChange) {
-                    onSelectionChange()
+                    onSelectionChange(id)
                   }
                 }}
               >
@@ -709,7 +726,7 @@ const ProfileItemBase = (props: ProfileItemProps) => {
               variant="h6"
               component="h2"
               noWrap
-              title={name}
+              title={name!}
             >
               {name}
             </Typography>
@@ -733,7 +750,7 @@ const ProfileItemBase = (props: ProfileItemProps) => {
                 if (activating || loading) {
                   return
                 }
-                onUpdate(1)
+                void onUpdate(1)
               }}
             >
               <RefreshRounded color="inherit" />
@@ -775,7 +792,7 @@ const ProfileItemBase = (props: ProfileItemProps) => {
                     title={
                       showNextUpdate
                         ? t('profiles.components.profileItem.tooltips.showLast')
-                        : `${t('shared.labels.updateTime')}: ${parseExpire(updated)}\n${t('profiles.components.profileItem.tooltips.showNext')}`
+                        : `${t('shared.labels.updateTime')}: ${parseExpire(updated!)}\n${t('profiles.components.profileItem.tooltips.showNext')}`
                     }
                     sx={{
                       fontSize: 14,
@@ -793,8 +810,8 @@ const ProfileItemBase = (props: ProfileItemProps) => {
                   >
                     {showNextUpdate
                       ? nextUpdateTime
-                      : updated > 0
-                        ? dayjs(updated * 1000).fromNow()
+                      : updated! > 0
+                        ? dayjs(updated! * 1000).fromNow()
                         : ''}
                   </Typography>
                 </Box>
@@ -812,7 +829,7 @@ const ProfileItemBase = (props: ProfileItemProps) => {
         ) : (
           <Box sx={{ ...boxStyle, fontSize: 12, justifyContent: 'flex-end' }}>
             <span title={t('shared.labels.updateTime')}>
-              {parseExpire(updated)}
+              {parseExpire(updated!)}
             </span>
           </Box>
         )}
@@ -836,10 +853,12 @@ const ProfileItemBase = (props: ProfileItemProps) => {
           e.preventDefault()
         }}
       >
-        {(hasUrl ? urlModeMenu : fileModeMenu).map((item) => (
+        {menuItems.map((item) => (
           <MenuItem
             key={item.label}
-            onClick={item.handler}
+            onClick={() => {
+              item.handler()?.catch(showNotice.error)
+            }}
             disabled={item.disabled}
             sx={[
               {
@@ -877,19 +896,19 @@ const ProfileItemBase = (props: ProfileItemProps) => {
         <RulesEditorViewer
           groupsUid={option?.groups ?? ''}
           mergeUid={option?.merge ?? ''}
-          profileUid={uid}
+          profileUid={uid!}
           property={option?.rules ?? ''}
           open={true}
-          onSave={onSave}
+          onSave={(prev, curr) => onSave?.(id, prev, curr)}
           onClose={() => setRulesOpen(false)}
         />
       )}
       {proxiesOpen && (
         <ProxiesEditorViewer
-          profileUid={uid}
+          profileUid={uid!}
           property={option?.proxies ?? ''}
           open={true}
-          onSave={onSave}
+          onSave={(prev, curr) => onSave?.(id, prev, curr)}
           onClose={() => setProxiesOpen(false)}
         />
       )}
@@ -897,10 +916,10 @@ const ProfileItemBase = (props: ProfileItemProps) => {
         <GroupsEditorViewer
           mergeUid={option?.merge ?? ''}
           proxiesUid={option?.proxies ?? ''}
-          profileUid={uid}
+          profileUid={uid!}
           property={option?.groups ?? ''}
           open={true}
-          onSave={onSave}
+          onSave={(prev, curr) => onSave?.(id, prev, curr)}
           onClose={() => {
             setGroupsOpen(false)
           }}
@@ -909,6 +928,8 @@ const ProfileItemBase = (props: ProfileItemProps) => {
       {mergeOpen && (
         <EditorViewer
           open={true}
+          title={t('profiles.components.menu.extendConfig')}
+          description={<EnhanceHint stage="profileMerge" />}
           value={mergeDocument.value}
           language="yaml"
           path={`merge:${option?.merge ?? ''}.yaml`}
@@ -922,6 +943,8 @@ const ProfileItemBase = (props: ProfileItemProps) => {
       {scriptOpen && (
         <EditorViewer
           open={true}
+          title={t('profiles.components.menu.extendScript')}
+          description={<EnhanceHint stage="profileScript" />}
           value={scriptDocument.value}
           language="javascript"
           path={`script:${option?.script ?? ''}.js`}
@@ -942,7 +965,7 @@ const ProfileItemBase = (props: ProfileItemProps) => {
         onCancel={() => setConfirmOpen(false)}
         onClose={() => setConfirmOpen(false)}
         onOk={() => {
-          onDelete()
+          onDelete(id)
           setConfirmOpen(false)
         }}
       >
@@ -953,7 +976,7 @@ const ProfileItemBase = (props: ProfileItemProps) => {
       {qrOpen && itemData.url && (
         <QrViewer
           open={true}
-          value={`${itemData.url}${itemData.url.includes('?') ? '&' : '?'}name=${encodeURIComponent(name)}`}
+          value={`${itemData.url}${itemData.url.includes('?') ? '&' : '?'}name=${encodeURIComponent(name!)}`}
           onClose={() => setQrOpen(false)}
         />
       )}
@@ -965,9 +988,7 @@ export const ProfileItem = memo(ProfileItemBase)
 
 function parseUrl(url?: string) {
   if (!url) return ''
-  const regex = /https?:\/\/(.+?)\//
-  const result = url.match(regex)
-  return result ? result[1] : 'local file'
+  return isValidUrl(url) ? new URL(url).host : 'local file'
 }
 
 function parseExpire(expire?: number) {

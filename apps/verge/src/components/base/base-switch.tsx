@@ -1,6 +1,9 @@
 import { styled } from '@mui/material/styles'
 import { default as MuiSwitch, SwitchProps } from '@mui/material/Switch'
 
+export const switchChangeValue = (_event: unknown, value: boolean): boolean =>
+  value
+
 export const Switch = styled((props: SwitchProps) => (
   <MuiSwitch
     focusVisibleClassName=".Mui-focusVisible"

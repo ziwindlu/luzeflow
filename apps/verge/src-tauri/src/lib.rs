@@ -1,5 +1,10 @@
 #![allow(non_snake_case)]
+#![deny(clippy::expect_used, clippy::unwrap_used)]
 #![recursion_limit = "512"]
+// The app crate uses `pub` as its intra-crate visibility convention while the
+// library target exports a small surface; thinning these items is a separate
+// mechanical pass.
+#![allow(unreachable_pub)]
 
 mod cmd;
 pub mod config;
@@ -7,7 +12,7 @@ mod constants;
 mod core;
 mod enhance;
 mod feat;
-mod module;
+pub mod ipc;
 mod process;
 pub mod utils;
 
@@ -19,18 +24,17 @@ use crate::{
 };
 use anyhow::Result;
 use clash_verge_logging::{Type, logging};
-use once_cell::sync::OnceCell;
+use std::sync::OnceLock;
 use tauri::{AppHandle, Manager as _};
 #[cfg(target_os = "macos")]
 use tauri_plugin_autostart::MacosLauncher;
 use tauri_plugin_deep_link::DeepLinkExt as _;
 
-pub static APP_HANDLE: OnceCell<AppHandle> = OnceCell::new();
-/// Application initialization helper functions
+pub static APP_HANDLE: OnceLock<AppHandle> = OnceLock::new();
+
 mod app_init {
     use super::*;
 
-    /// Initialize singleton monitoring for other instances
     pub fn init_singleton_check() -> Result<server::SingletonDisposition> {
         AsyncHandler::block_on(async move {
             logging!(debug, Type::Setup, "开始检查单例实例...");
@@ -38,15 +42,20 @@ mod app_init {
         })
     }
 
-    /// Setup plugins for the Tauri builder
     pub fn setup_plugins(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wry> {
         #[allow(unused_mut)]
         let mut builder = builder
             .plugin(tauri_plugin_clash_verge_sysinfo::init())
             .plugin(tauri_plugin_notification::init())
-            .plugin(tauri_plugin_updater::Builder::new().build())
+            .plugin(
+                tauri_plugin_updater::Builder::new()
+                    .default_version_comparator(|current, release| {
+                        release.version > current
+                            || core::updater::is_build_to_stable(&current.to_string(), &release.version.to_string())
+                    })
+                    .build(),
+            )
             .plugin(tauri_plugin_clipboard_manager::init())
-            .plugin(tauri_plugin_process::init())
             .plugin(tauri_plugin_global_shortcut::Builder::new().build())
             .plugin(tauri_plugin_fs::init())
             .plugin(tauri_plugin_dialog::init())
@@ -61,8 +70,6 @@ mod app_init {
                     .build(),
             );
 
-        // Devtools plugin only in debug mode with feature tauri-dev
-        // to avoid duplicated registering of logger since the devtools plugin also registers a logger
         #[cfg(all(debug_assertions, not(feature = "tokio-trace"), feature = "tauri-dev"))]
         {
             builder = builder.plugin(tauri_plugin_devtools::init());
@@ -70,7 +77,6 @@ mod app_init {
         builder
     }
 
-    /// Setup deep link handling
     pub fn setup_deep_links(app: &tauri::App) {
         #[cfg(any(target_os = "linux", all(debug_assertions, windows)))]
         {
@@ -88,7 +94,6 @@ mod app_init {
         });
     }
 
-    /// Setup autostart plugin
     pub fn setup_autostart(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         #[cfg(target_os = "macos")]
         let mut auto_start_plugin_builder = tauri_plugin_autostart::Builder::new();
@@ -105,7 +110,6 @@ mod app_init {
         Ok(())
     }
 
-    /// Setup window state management
     pub fn setup_window_state(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         logging!(debug, Type::Setup, "初始化窗口状态管理...");
         let window_state_plugin = tauri_plugin_window_state::Builder::new()
@@ -117,98 +121,26 @@ mod app_init {
     }
 
     pub fn generate_handlers() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sync + 'static {
-        tauri::generate_handler![
-            tauri_plugin_clash_verge_sysinfo::commands::get_system_info,
-            tauri_plugin_clash_verge_sysinfo::commands::get_app_uptime,
-            tauri_plugin_clash_verge_sysinfo::commands::export_diagnostic_info,
-            cmd::probe_listener,
-            cmd::save_proxy_ports,
-            cmd::luzeflow_routes::luzeflow_list_routes,
-            cmd::luzeflow_routes::luzeflow_add_ipv4_route,
-            cmd::luzeflow_routes::luzeflow_delete_ipv4_route,
-            cmd::luzeflow_network::luzeflow_gateway_tailscale_status,
-            cmd::luzeflow_network::luzeflow_tailscale_set_exit,
-            cmd::luzeflow_network::luzeflow_tailscale_publishing,
-            cmd::luzeflow_network::luzeflow_gateway,
-            cmd::get_sys_proxy,
-            cmd::get_auto_proxy,
-            cmd::get_embedded_server_port,
-            cmd::open_app_dir,
-            cmd::open_logs_dir,
-            cmd::open_core_dir,
-            cmd::get_network_interfaces,
-            cmd::get_system_hostname,
-            cmd::restart_app,
-            cmd::restart_core,
-            cmd::upgrade_clash_core,
-            cmd::get_runtime_state,
-            cmd::get_pending_failures,
-            cmd::entry_lightweight_mode,
-            cmd::install_service,
-            cmd::uninstall_service,
-            cmd::reinstall_service,
-            cmd::repair_service,
-            cmd::continue_with_sidecar,
-            cmd::get_clash_info,
-            cmd::patch_clash_config,
-            cmd::patch_clash_mode,
-            cmd::get_clash_mode,
-            cmd::change_clash_core,
-            cmd::get_runtime_config,
-            cmd::get_proxy_view,
-            cmd::get_runtime_yaml,
-            cmd::get_runtime_logs,
-            cmd::get_runtime_proxy_chain_config,
-            cmd::update_proxy_chain_config_in_runtime,
-            cmd::invoke_uwp_tool,
-            cmd::copy_clash_env,
-            cmd::sync_tray_proxy_selection,
-            cmd::record_selected_node,
-            cmd::forget_selected_node,
-            cmd::save_dns_config,
-            cmd::apply_dns_config,
-            cmd::set_dns_override,
-            cmd::take_dns_override_notice,
-            cmd::get_dns_config_content,
-            cmd::validate_dns_config,
-            cmd::get_clash_logs,
-            cmd::get_verge_config,
-            cmd::patch_verge_config,
-            cmd::test_delay,
-            cmd::get_app_dir,
-            cmd::copy_icon_file,
-            cmd::download_icon_cache,
-            cmd::open_devtools,
-            cmd::exit_app,
-            cmd::get_network_interfaces_info,
-            cmd::get_profiles,
-            cmd::enhance_profiles,
-            cmd::patch_profiles_config,
-            cmd::view_profile,
-            cmd::patch_profile,
-            cmd::create_profile,
-            cmd::import_profile,
-            cmd::reorder_profile,
-            cmd::update_profile,
-            cmd::delete_profile,
-            cmd::read_profile_file,
-            cmd::save_profile_file,
-            cmd::get_next_update_time,
-            cmd::create_local_backup,
-            cmd::list_local_backup,
-            cmd::delete_local_backup,
-            cmd::restore_local_backup,
-            cmd::import_local_backup,
-            cmd::export_local_backup,
-            cmd::create_webdav_backup,
-            cmd::save_webdav_config,
-            cmd::list_webdav_backup,
-            cmd::delete_webdav_backup,
-            cmd::restore_webdav_backup,
-            cmd::get_unlock_items,
-            cmd::check_media_unlock,
-            cmd::check_media_unlock_item,
-        ]
+        fn local_commands() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sync + 'static {
+            tauri::generate_handler![
+                cmd::luzeflow_routes::luzeflow_list_routes,
+                cmd::luzeflow_routes::luzeflow_add_ipv4_route,
+                cmd::luzeflow_routes::luzeflow_delete_ipv4_route,
+                cmd::luzeflow_network::luzeflow_gateway_tailscale_status,
+                cmd::luzeflow_network::luzeflow_tailscale_set_exit,
+                cmd::luzeflow_network::luzeflow_tailscale_publishing,
+                cmd::luzeflow_network::luzeflow_gateway,
+            ]
+        }
+        let local = local_commands();
+        let builder = crate::ipc::builder();
+        move |invoke| {
+            if invoke.message.command().starts_with("luzeflow_") {
+                local(invoke)
+            } else {
+                builder.invoke_handler()(invoke)
+            }
+        }
     }
 }
 
@@ -234,7 +166,7 @@ fn handle_singleton_startup(
 }
 
 pub fn run() -> std::process::ExitCode {
-    #[cfg(all(target_os = "macos", not(debug_assertions), not(test), not(feature = "verge-dev")))]
+    #[cfg(all(target_os = "macos", not(debug_assertions), not(test)))]
     if utils::macos_launch_guard::enforce_before_initialization() == utils::macos_launch_guard::LaunchDisposition::Exit
     {
         return std::process::ExitCode::SUCCESS;
@@ -311,6 +243,7 @@ pub fn run() -> std::process::ExitCode {
             if let Err(panic) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 resolve::resolve_setup_async();
                 resolve::resolve_setup_sync();
+                #[cfg(target_os = "linux")]
                 resolve::init_signal();
             })) {
                 log_setup_panic("window-core", panic);
@@ -320,15 +253,12 @@ pub fn run() -> std::process::ExitCode {
         })
         .invoke_handler(app_init::generate_handlers());
 
-    // macOS 内存压力下 WKWebView 渲染进程可能被系统终止（表现为白屏），
-    // 注册恢复钩子：清理孤儿 WebSocket 订阅防止内存泄漏；窗口可见时立即 reload
-    // 恢复页面，不可见时延迟到用户下次打开窗口再 reload。
     #[cfg(target_os = "macos")]
     let builder = builder.on_web_content_process_terminate(resolve::window::on_web_content_process_terminated);
 
     mod event_handlers {
         #[cfg(target_os = "macos")]
-        use crate::module::lightweight;
+        use crate::core::lightweight;
         use crate::utils::window_manager::WindowManager;
         use crate::{
             config::Config,
@@ -369,19 +299,17 @@ pub fn run() -> std::process::ExitCode {
         }
 
         pub fn handle_window_close(api: &tauri::WindowEvent) {
-            #[cfg(target_os = "macos")]
-            handle::Handle::global().set_activation_policy_accessory();
-
-            if core::handle::Handle::global().is_exiting() {
-                return;
-            }
-
-            if let tauri::WindowEvent::CloseRequested { api, .. } = api {
+            if !core::handle::Handle::global().is_exiting()
+                && let tauri::WindowEvent::CloseRequested { api, .. } = api
+            {
                 api.prevent_close();
                 if let Some(window) = WindowManager::get_main_window() {
                     let _ = window.hide();
                 }
             }
+
+            #[cfg(target_os = "macos")]
+            handle::Handle::global().leave_dock();
         }
 
         pub fn handle_window_focus(focused: bool) {
@@ -432,16 +360,11 @@ pub fn run() -> std::process::ExitCode {
         }
     }
 
-    #[cfg(feature = "clippy")]
+    #[cfg(feature = "headless")]
     let context = tauri::test::mock_context(tauri::test::noop_assets());
-    #[cfg(feature = "clippy")]
+    #[cfg(not(feature = "headless"))]
+    let context = tauri::generate_context!();
     let app = builder.build(context).unwrap_or_else(|e| {
-        logging!(error, Type::Setup, "Failed to build Tauri application: {}", e);
-        std::process::exit(1);
-    });
-
-    #[cfg(not(feature = "clippy"))]
-    let app = builder.build(tauri::generate_context!()).unwrap_or_else(|e| {
         logging!(error, Type::Setup, "Failed to build Tauri application: {}", e);
         std::process::exit(1);
     });
@@ -464,9 +387,9 @@ pub fn run() -> std::process::ExitCode {
                 event_handlers::handle_reopen(has_visible_windows).await;
             });
         }
-        tauri::RunEvent::Exit => AsyncHandler::block_on(async {
+        tauri::RunEvent::Exit => {
             if let Some(session) = APP_HANDLE.get().and_then(|app| app.try_state::<cmd::luzeflow_network::GatewaySession>())
-                && let Err(error) = session.shutdown().await
+                && let Err(error) = AsyncHandler::block_on(async move {session.shutdown().await})
             {
                 logging!(error, Type::System, "个人网关退出回收失败：{error}");
             }
@@ -474,21 +397,22 @@ pub fn run() -> std::process::ExitCode {
             // destroys the loop without a preventable ExitRequested event.
             if !handle::Handle::global().is_exiting() {
                 handle::Handle::global().set_is_exiting();
-                let cleanup_result = feat::clean_session_ending_best_effort().await;
-                logging!(
-                    info,
-                    Type::System,
-                    "Unpreventable session-ending best-effort cleanup returned - core stopped: {}, all cleanup successful: {}",
-                    cleanup_result.core_stopped,
-                    cleanup_result.all_success
-                );
+                if let Some(cleanup_result) = feat::clean_session_ending_with_hard_deadline() {
+                    logging!(
+                        info,
+                        Type::System,
+                        "Unpreventable session-ending best-effort cleanup returned - core stopped: {}, all cleanup successful: {}",
+                        cleanup_result.core_stopped,
+                        cleanup_result.all_success
+                    );
+                }
             }
             logging!(info, Type::System, "Application exited");
             crate::core::logger::Logger::global().flush_logs();
-        }),
+        }
         #[allow(unused_variables)]
         tauri::RunEvent::ExitRequested { api, code, .. } => {
-            if module::lightweight::is_in_lightweight_mode() && !handle::Handle::global().is_exiting() {
+            if core::lightweight::is_in_lightweight_mode() && !handle::Handle::global().is_exiting() {
                 api.prevent_exit();
             } else if code.is_none() {
                 api.prevent_exit();
@@ -504,7 +428,6 @@ pub fn run() -> std::process::ExitCode {
                 event_handlers::handle_window_close(&event);
             }
             tauri::WindowEvent::Focused(focused) => {
-                // 兜底：原生取消最小化只触发 Focused、不走 activate_window（macOS）
                 #[cfg(target_os = "macos")]
                 if focused {
                     crate::utils::resolve::window::reload_main_window_if_needed();

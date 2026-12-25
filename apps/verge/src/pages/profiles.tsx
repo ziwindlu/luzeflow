@@ -17,15 +17,20 @@ import {
   TextSnippetOutlined,
 } from '@mui/icons-material'
 import { Box, Button, Divider, Grid, IconButton, Stack } from '@mui/material'
-import { TauriEvent } from '@tauri-apps/api/event'
+import { getCurrentWindow } from '@tauri-apps/api/window'
 import { readText } from '@tauri-apps/plugin-clipboard-manager'
 import { readTextFile } from '@tauri-apps/plugin-fs'
 import { useLockFn } from 'ahooks'
 import { throttle } from 'lodash-es'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react'
 import { useTranslation } from 'react-i18next'
-import { useLocation } from 'react-router'
-import { closeAllConnections } from 'tauri-plugin-mihomo-api'
 
 import {
   BasePage,
@@ -39,8 +44,7 @@ import {
   type ProfileViewerRef,
 } from '@/components/profile/profile-viewer'
 import { ConfigViewer } from '@/components/setting/mods/config-viewer'
-import { useListen } from '@/hooks/use-listen'
-import { fetchProfilesIntoCache, useProfiles } from '@/hooks/use-profiles'
+import { useProfiles } from '@/hooks/use-profiles'
 import {
   createProfile,
   deleteProfile,
@@ -50,121 +54,90 @@ import {
   reorderProfile,
   updateProfile,
 } from '@/services/cmds'
-import { subscribeVergeEvents } from '@/services/events'
+import { mutate } from '@/services/mutate'
 import { errorDetail, showNotice } from '@/services/notice-service'
-import { revalidateQuery, useQuery } from '@/services/query-client'
 import {
-  useLoadingCache,
-  useSetLoadingCache,
-  useThemeMode,
-} from '@/services/states'
+  fetchProfilesIntoCache,
+  getProfileSwitch,
+  selectProfile,
+  subscribeProfileSwitch,
+} from '@/services/profiles'
+import { revalidateQuery, useQuery } from '@/services/query-client'
+import { useThemeMode } from '@/services/states'
+import {
+  useProfileLoadingCache,
+  useProfileUpdates,
+  useSetProfileLoading,
+} from '@/store/app-store-context'
 import { debugLog } from '@/utils/debug'
+import { isValidUrl } from '@/utils/network'
 
-// 与 src-tauri/src/main.rs 的 worker_limit 上限(8)保持一致，避免前后端更新风暴不对齐
 const PROFILE_UPDATE_WORKER_LIMIT = 8
-const PROFILE_SWITCH_LOADING_DELAY = 400
 const profilePointerSensor = PointerSensor.configure({
   activationConstraints: () => undefined,
 })
 
-interface ProfileSwitchRequest {
-  profile: string
-  notifySuccess: boolean
-  force: boolean
-}
-
-const debugProfileSwitch = (action: string, profile: string, extra?: any) => {
-  const timestamp = new Date().toISOString().substring(11, 23)
-  debugLog(`[Profile-Debug][${timestamp}] ${action}: ${profile}`, extra || '')
-}
-
 const ProfilePage = () => {
   const { t } = useTranslation()
-  const location = useLocation()
-  const { addListener } = useListen()
   const [url, setUrl] = useState('')
-  const [disabled, setDisabled] = useState(false)
   const [profileDndRevision, setProfileDndRevision] = useState(0)
   const [activatings, setActivatings] = useState<string[]>([])
-  const [switchTarget, setSwitchTarget] = useState<string | null>(null)
-  const [visibleSwitchingProfile, setVisibleSwitchingProfile] = useState<
-    string | null
-  >(null)
+  const profileSwitch = useSyncExternalStore(
+    subscribeProfileSwitch,
+    getProfileSwitch,
+  )
   const [loading, setLoading] = useState(false)
-  const [timerUpdateRevisions, setTimerUpdateRevisions] = useState<
-    Map<string, number>
-  >(() => new Map())
-  const [completedUpdateRevisions, setCompletedUpdateRevisions] = useState<
-    Map<string, number>
-  >(() => new Map())
 
   const [batchMode, setBatchMode] = useState(false)
   const [selectedProfiles, setSelectedProfiles] = useState<Set<string>>(
     () => new Set(),
   )
 
-  // Profile 切换在前端串行执行；队列中只保留用户最后一次选择。
-  const latestSwitchTargetRef = useRef<string | null>(null)
-  const queuedSwitchRef = useRef<ProfileSwitchRequest | null>(null)
-  const switchRunnerRef = useRef<Promise<void> | null>(null)
-  const switchLoadingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
-    null,
-  )
-  const currentProfileRef = useRef<string | undefined>(undefined)
-  const profilePageMountedRef = useRef(true)
-  const { current } = location.state || {}
-
-  const {
-    profiles = {},
-    patchProfiles,
-    mutateProfiles,
-    error,
-    isStale,
-  } = useProfiles()
+  const { profiles = {}, mutateProfiles, error, isStale } = useProfiles()
+  const currentProfile = profiles.current
 
   useEffect(() => {
-    currentProfileRef.current = profiles.current
-  }, [profiles])
-
-  useEffect(() => {
-    const handleFileDrop = async () => {
-      const unlisten = await addListener(
-        TauriEvent.DRAG_DROP,
-        async (event: any) => {
-          const paths = event.payload.paths
-
-          for (const file of paths) {
-            if (!file.endsWith('.yaml') && !file.endsWith('.yml')) {
-              showNotice.error('profiles.page.feedback.errors.onlyYaml')
-              continue
-            }
-            const item = {
-              type: 'local',
-              name: file.split(/\/|\\/).pop() ?? 'New Profile',
-              desc: '',
-              url: '',
-              option: {
-                with_proxy: false,
-                self_proxy: false,
-              },
-            } as IProfileItem
-            const data = await readTextFile(file)
-            await createProfile(item, data)
-            await mutateProfiles()
-          }
-          await enhanceProfiles()
-        },
-      )
-
-      return unlisten
+    const importProfiles = async (paths: string[]) => {
+      for (const file of paths) {
+        if (!file.endsWith('.yaml') && !file.endsWith('.yml')) {
+          showNotice.error('profiles.page.feedback.errors.onlyYaml')
+          continue
+        }
+        const item = {
+          type: 'local',
+          name: file.split(/\/|\\/).pop() ?? 'New Profile',
+          desc: '',
+          url: '',
+          option: {
+            with_proxy: false,
+            self_proxy: false,
+          },
+        } as IProfileItem
+        const data = await readTextFile(file)
+        await mutate(() => createProfile(item, data), {
+          id: 'create-profile',
+          errorNotice: false,
+          revalidate: [['getProfiles']],
+        })
+      }
+      await mutate(() => enhanceProfiles(), {
+        id: 'enhance-profiles',
+        errorNotice: false,
+      })
     }
 
-    const unsubscribe = handleFileDrop()
+    const unlisten = getCurrentWindow()
+      .onDragDropEvent((event) => {
+        if (event.payload.type === 'drop') {
+          importProfiles(event.payload.paths).catch(showNotice.error)
+        }
+      })
+      .catch(console.warn)
 
     return () => {
-      unsubscribe.then((cleanup) => cleanup())
+      unlisten.then((cleanup) => cleanup?.()).catch(console.warn)
     }
-  }, [addListener, mutateProfiles])
+  }, [])
 
   const onEmergencyRefresh = useLockFn(async () => {
     debugLog('[紧急刷新] 开始强制刷新所有数据')
@@ -173,7 +146,7 @@ const ProfilePage = () => {
       await Promise.all([revalidateQuery(['getRuntimeLogs']), mutateProfiles()])
 
       await new Promise((resolve) => setTimeout(resolve, 500))
-      await onEnhance(false)
+      if (!(await onEnhance(false))) return
 
       showNotice.success(
         'profiles.page.feedback.notices.forceRefreshCompleted',
@@ -214,19 +187,24 @@ const ProfilePage = () => {
 
   const onImport = async () => {
     if (!url) return
-    if (!/^https?:\/\//i.test(url)) {
+    if (!isValidUrl(url)) {
       showNotice.error('profiles.page.feedback.errors.invalidUrl')
       return
     }
     setLoading(true)
 
+    const prevCurrent = profiles.current
+
     const handleImportSuccess = async (noticeKey: string) => {
       showNotice.success(noticeKey)
-      setUrl('')
-      await performRobustRefresh()
+      setUrl((current) => (current === url ? '' : current))
+      await performRobustRefresh(prevCurrent)
     }
     try {
-      await importProfile(url)
+      await mutate(() => importProfile(url), {
+        id: 'import-profile',
+        errorNotice: false,
+      })
       await handleImportSuccess('shared.feedback.notifications.importSuccess')
     } catch (initialErr) {
       console.warn('[订阅导入] 首次导入失败:', initialErr)
@@ -239,10 +217,17 @@ const ProfilePage = () => {
 
       showNotice.info('profiles.page.feedback.notifications.importRetry')
       try {
-        await importProfile(url, {
-          with_proxy: false,
-          self_proxy: true,
-        })
+        await mutate(
+          () =>
+            importProfile(url, {
+              with_proxy: false,
+              self_proxy: true,
+            }),
+          {
+            id: 'import-profile',
+            errorNotice: false,
+          },
+        )
         await handleImportSuccess(
           'shared.feedback.notifications.importWithClashProxy',
         )
@@ -253,13 +238,11 @@ const ProfilePage = () => {
         )
       }
     } finally {
-      setDisabled(false)
       setLoading(false)
     }
   }
 
-  // `useProfiles` already retries three times; add only one business-level retry.
-  const performRobustRefresh = async () => {
+  const performRobustRefresh = async (prevCurrent?: string | null) => {
     let retryCount = 0
     const maxRetries = 1
     const baseDelay = 200
@@ -268,13 +251,15 @@ const ProfilePage = () => {
       try {
         debugLog(`[导入刷新] 第${retryCount + 1}次尝试刷新配置数据`)
 
-        await mutateProfiles()
+        const fresh = await fetchProfilesIntoCache()
 
         await new Promise((resolve) =>
           setTimeout(resolve, baseDelay * (retryCount + 1)),
         )
 
-        await onEnhance(false)
+        if (fresh?.current !== prevCurrent) {
+          await onEnhance(false)
+        }
         return
       } catch (error) {
         console.error(`[导入刷新] 第${retryCount + 1}次刷新失败:`, error)
@@ -287,8 +272,10 @@ const ProfilePage = () => {
 
     console.warn(`[导入刷新] 常规刷新失败，尝试清除缓存重新获取`)
     try {
-      await fetchProfilesIntoCache()
-      await onEnhance(false)
+      const fresh = await fetchProfilesIntoCache()
+      if (fresh?.current !== prevCurrent) {
+        await onEnhance(false)
+      }
       showNotice.error(
         'profiles.page.feedback.notifications.importNeedsRefresh',
         3000,
@@ -308,188 +295,63 @@ const ProfilePage = () => {
     if (canceled || !target || !isSortable(source)) return
 
     const { index: newIndex, initialIndex: oldIndex } = source.sortable
+    const activeId = profileItems[oldIndex]?.uid
+    if (activeId !== source.id) {
+      setProfileDndRevision((revision) => revision + 1)
+      return
+    }
     if (
-      oldIndex < 0 ||
       newIndex < 0 ||
-      oldIndex >= profileItems.length ||
       newIndex >= profileItems.length ||
       oldIndex === newIndex
     ) {
       return
     }
 
-    const activeId = profileItems[oldIndex]?.uid
     const overId = profileItems[newIndex]?.uid
-    if (activeId == null || overId == null || activeId === overId) return
+    if (overId == null || activeId === overId) return
 
     try {
-      await reorderProfile(activeId, overId)
-      mutateProfiles()
+      await mutate(() => reorderProfile(activeId, overId), {
+        id: 'reorder-profile',
+        errorNotice: false,
+      })
+      mutateProfiles().catch(console.error)
     } catch (error) {
       setProfileDndRevision((revision) => revision + 1)
       showNotice.error(error)
     }
   }
 
-  const executeProfileSwitch = useCallback(
-    async ({ profile, notifySuccess, force }: ProfileSwitchRequest) => {
-      if (!force && currentProfileRef.current === profile) {
-        debugProfileSwitch('ALREADY_CURRENT_IGNORED', profile)
-        return
-      }
-
-      debugProfileSwitch('SWITCH_START', profile)
-
-      try {
-        const outcome = await patchProfiles({ current: profile })
-        if (outcome.status === 'busy') {
-          debugProfileSwitch('SWITCH_BUSY', profile)
-          showNotice.info(
-            'profiles.page.feedback.notifications.switchBusy',
-            2000,
-          )
-          return
-        }
-
-        if (outcome.status === 'valid') {
-          currentProfileRef.current = profile
-          void mutateLogs().catch(() => {})
-          void closeAllConnections().catch(() => {})
-
-          if (
-            notifySuccess &&
-            latestSwitchTargetRef.current === profile &&
-            queuedSwitchRef.current === null
-          ) {
-            showNotice.success(
-              'profiles.page.feedback.notifications.profileSwitched',
-              1000,
-            )
-          }
-          debugProfileSwitch('SWITCH_SUCCESS', profile)
-        } else {
-          debugProfileSwitch('SWITCH_REJECTED', profile, outcome)
-        }
-      } catch (err: any) {
-        console.error(`[Profile] 切换失败:`, err)
-        showNotice.error(err, 4000)
-      } finally {
-        debugProfileSwitch('SWITCH_END', profile)
-      }
-    },
-    [mutateLogs, patchProfiles],
+  const onSelect = useCallback(
+    (profile: string, force: boolean) =>
+      selectProfile(profile, force, currentProfile),
+    [currentProfile],
   )
-
-  const runProfileSwitchQueue = useCallback(async () => {
-    while (profilePageMountedRef.current && queuedSwitchRef.current) {
-      const request = queuedSwitchRef.current
-      queuedSwitchRef.current = null
-      await executeProfileSwitch(request)
-    }
-  }, [executeProfileSwitch])
-
-  const activateProfile = useCallback(
-    (profile: string, notifySuccess: boolean, force = false) => {
-      if (!profilePageMountedRef.current) return Promise.resolve()
-
-      if (
-        !force &&
-        currentProfileRef.current === profile &&
-        switchRunnerRef.current === null
-      ) {
-        debugProfileSwitch('ALREADY_CURRENT_IGNORED', profile)
-        return Promise.resolve()
-      }
-
-      if (
-        latestSwitchTargetRef.current === profile &&
-        switchRunnerRef.current
-      ) {
-        debugProfileSwitch('DUPLICATE_SWITCH_IGNORED', profile)
-        return switchRunnerRef.current
-      }
-
-      latestSwitchTargetRef.current = profile
-      queuedSwitchRef.current = { profile, notifySuccess, force }
-      setSwitchTarget(profile)
-      setVisibleSwitchingProfile(null)
-      if (switchLoadingTimerRef.current) {
-        window.clearTimeout(switchLoadingTimerRef.current)
-      }
-      switchLoadingTimerRef.current = window.setTimeout(() => {
-        if (
-          profilePageMountedRef.current &&
-          latestSwitchTargetRef.current === profile
-        ) {
-          setVisibleSwitchingProfile(profile)
-        }
-      }, PROFILE_SWITCH_LOADING_DELAY)
-
-      if (switchRunnerRef.current) {
-        debugProfileSwitch('SWITCH_QUEUED', profile)
-        return switchRunnerRef.current
-      }
-
-      const runner = runProfileSwitchQueue().finally(() => {
-        if (switchRunnerRef.current === runner) {
-          switchRunnerRef.current = null
-          latestSwitchTargetRef.current = null
-          if (switchLoadingTimerRef.current) {
-            window.clearTimeout(switchLoadingTimerRef.current)
-            switchLoadingTimerRef.current = null
-          }
-          if (profilePageMountedRef.current) {
-            setSwitchTarget(null)
-            setVisibleSwitchingProfile(null)
-          }
-        }
-      })
-      switchRunnerRef.current = runner
-      return runner
-    },
-    [runProfileSwitchQueue],
-  )
-
-  const onSelect = async (profile: string, force: boolean) => {
-    await activateProfile(profile, true, force)
-  }
-
-  useEffect(() => {
-    let cancelled = false
-    void (async () => {
-      if (current) {
-        await mutateProfiles()
-        if (cancelled) return
-        await activateProfile(current, false)
-      }
-    })()
-    return () => {
-      cancelled = true
-    }
-  }, [current, activateProfile, mutateProfiles])
 
   const onEnhance = useLockFn(async (notifySuccess: boolean) => {
-    if (switchRunnerRef.current) {
-      debugLog(
-        `[Profile] 有profile正在切换中(${latestSwitchTargetRef.current})，跳过enhance操作`,
-      )
-      return
-    }
+    if (getProfileSwitch()) return false
 
     const currentProfiles = currentActivatings()
     setActivatings((prev) => [...new Set([...prev, ...currentProfiles])])
 
     try {
-      if (!(await enhanceProfiles())) return
-      mutateLogs()
+      const result = await mutate(() => enhanceProfiles(), {
+        id: 'enhance-profiles',
+        errorNotice: false,
+      })
+      if (!(result.ok && result.value === true)) return false
+      mutateLogs().catch(console.error)
       if (notifySuccess) {
         showNotice.success(
           'profiles.page.feedback.notifications.profileReactivated',
           1000,
         )
       }
+      return true
     } catch (err: any) {
       showNotice.error(err, 3000)
+      return false
     } finally {
       setActivatings([])
     }
@@ -499,12 +361,11 @@ const ProfilePage = () => {
     const current = profiles.current === uid
     try {
       setActivatings([...(current ? currentActivatings() : []), uid])
-      await deleteProfile(uid)
-      mutateProfiles()
-      mutateLogs()
-      if (current) {
-        await onEnhance(false)
-      }
+      await mutate(() => deleteProfile(uid), {
+        id: 'delete-profile',
+        errorNotice: false,
+      })
+      Promise.all([mutateProfiles(), mutateLogs()]).catch(console.error)
     } catch (err: any) {
       showNotice.error(err)
     } finally {
@@ -512,64 +373,33 @@ const ProfilePage = () => {
     }
   })
 
-  const loadingCache = useLoadingCache()
-  const setLoadingCache = useSetLoadingCache()
-  const setLoadingProfiles = useCallback(
-    (uids: string[], loading: boolean) => {
-      setLoadingCache((cache) => {
-        const next = new Set(cache)
-        for (const uid of uids) {
-          if (loading) {
-            next.add(uid)
-          } else {
-            next.delete(uid)
-          }
-        }
-        return next
-      })
-    },
-    [setLoadingCache],
-  )
-
-  useEffect(
-    () =>
-      subscribeVergeEvents({
-        'profile-update-started': ({ uid }) => {
-          if (uid) setLoadingProfiles([uid], true)
-        },
-        'profile-update-completed': ({ uid }) => {
-          if (!uid) return
-          setLoadingProfiles([uid], false)
-          setCompletedUpdateRevisions((current) => {
-            const next = new Map(current)
-            next.set(uid, (next.get(uid) ?? 0) + 1)
-            return next
-          })
-          void mutateProfiles()
-        },
-        'verge://timer-updated': (uid) => {
-          setTimerUpdateRevisions((current) => {
-            const next = new Map(current)
-            next.set(uid, (next.get(uid) ?? 0) + 1)
-            return next
-          })
-        },
-      }),
-    [mutateProfiles, setLoadingProfiles],
-  )
+  const loadingCache = useProfileLoadingCache()
+  const { updateRevisions: completedUpdateRevisions, timerRevisions } =
+    useProfileUpdates()
+  const setLoadingProfiles = useSetProfileLoading()
 
   const runProfileUpdates = useCallback(
     async (uids: string[]) => {
       if (uids.length === 0) return
 
-      const throttleMutate = throttle(mutateProfiles, 2000, {
-        trailing: true,
-      })
+      const throttleMutate = throttle(
+        () => {
+          mutateProfiles().catch(console.error)
+        },
+        2000,
+        {
+          leading: false,
+          trailing: true,
+        },
+      )
       let cursor = 0
 
       const updateOne = async (uid: string) => {
         try {
-          await updateProfile(uid)
+          await mutate(() => updateProfile(uid), {
+            id: `update-profile:${uid}`,
+            errorNotice: false,
+          })
           throttleMutate()
         } catch (err: any) {
           console.error(`更新订阅 ${uid} 失败:`, err)
@@ -587,8 +417,9 @@ const ProfilePage = () => {
         const active = Math.min(PROFILE_UPDATE_WORKER_LIMIT, uids.length)
         await Promise.allSettled(Array.from({ length: active }, worker))
       } finally {
+        throttleMutate.cancel()
         setLoadingProfiles(uids, false)
-        void mutateProfiles()
+        mutateProfiles().catch(console.error)
       }
     },
     [mutateProfiles, setLoadingProfiles],
@@ -596,7 +427,7 @@ const ProfilePage = () => {
   const onUpdateAll = useLockFn(async () => {
     const items = profileItems.filter((e) => e.type === 'remote')
     const target = items
-      .map((item) => item.uid)
+      .map((item) => item.uid!)
       .filter((uid) => !loadingCache.has(uid))
 
     setLoadingProfiles(target, true)
@@ -615,7 +446,7 @@ const ProfilePage = () => {
     }
   }
 
-  const toggleProfileSelection = (uid: string) => {
+  const toggleProfileSelection = useCallback((uid: string) => {
     setSelectedProfiles((prev) => {
       const newSet = new Set(prev)
       if (newSet.has(uid)) {
@@ -625,10 +456,39 @@ const ProfilePage = () => {
       }
       return newSet
     })
-  }
+  }, [])
+
+  const onEnhanceRef = useRef(onEnhance)
+  onEnhanceRef.current = onEnhance
+  const onDeleteRef = useRef(onDelete)
+  onDeleteRef.current = onDelete
+
+  const handleItemEdit = useCallback((item: IProfileItem) => {
+    viewerRef.current?.edit(item)
+  }, [])
+
+  const handleItemSave = useCallback(
+    async (uid: string, prev?: string, curr?: string) => {
+      if (prev !== curr && profiles.current === uid) {
+        await onEnhanceRef.current(false)
+      }
+    },
+    [profiles],
+  )
+
+  const handleItemDelete = useCallback(
+    (uid: string) => {
+      if (batchMode) {
+        toggleProfileSelection(uid)
+      } else {
+        void onDeleteRef.current(uid)
+      }
+    },
+    [batchMode, toggleProfileSelection],
+  )
 
   const selectAllProfiles = () => {
-    setSelectedProfiles(new Set(profileItems.map((item) => item.uid)))
+    setSelectedProfiles(new Set(profileItems.map((item) => item.uid!)))
   }
 
   const clearAllSelections = () => {
@@ -654,6 +514,7 @@ const ProfilePage = () => {
   const deleteSelectedProfiles = useLockFn(async () => {
     if (selectedProfiles.size === 0) return
 
+    const deleted: string[] = []
     try {
       const currentActivating =
         profiles.current && selectedProfiles.has(profiles.current)
@@ -663,21 +524,31 @@ const ProfilePage = () => {
       setActivatings((prev) => [...new Set([...prev, ...currentActivating])])
 
       for (const uid of selectedProfiles) {
-        await deleteProfile(uid)
+        await mutate(() => deleteProfile(uid), {
+          id: 'delete-profile',
+          errorNotice: false,
+        })
+        deleted.push(uid)
       }
 
       await mutateProfiles()
       await mutateLogs()
-
-      if (currentActivating.length > 0) {
-        await onEnhance(false)
-      }
 
       setSelectedProfiles(new Set())
       setBatchMode(false)
 
       showNotice.success('profiles.page.feedback.notifications.batchDeleted')
     } catch (err: any) {
+      if (deleted.length > 0) {
+        setSelectedProfiles((prev) => {
+          const remaining = new Set(prev)
+          for (const uid of deleted) remaining.delete(uid)
+          return remaining
+        })
+        if (deleted.length < selectedProfiles.size) {
+          Promise.all([mutateProfiles(), mutateLogs()]).catch(console.error)
+        }
+      }
       showNotice.error(err)
     } finally {
       setActivatings([])
@@ -690,20 +561,6 @@ const ProfilePage = () => {
     ? 'rgba(0, 0, 0, 0.06)'
     : 'rgba(255, 255, 255, 0.06)'
 
-  // 卸载后不再执行尚未发送的切换意图。
-  useEffect(() => {
-    profilePageMountedRef.current = true
-    return () => {
-      profilePageMountedRef.current = false
-      queuedSwitchRef.current = null
-      latestSwitchTargetRef.current = null
-      if (switchLoadingTimerRef.current) {
-        window.clearTimeout(switchLoadingTimerRef.current)
-        switchLoadingTimerRef.current = null
-      }
-    }
-  }, [])
-
   return (
     <BasePage
       full
@@ -713,7 +570,6 @@ const ProfilePage = () => {
         <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
           {!batchMode ? (
             <>
-              {/* Batch mode toggle button */}
               <IconButton
                 size="small"
                 color="inherit"
@@ -750,7 +606,6 @@ const ProfilePage = () => {
                 <LocalFireDepartmentRounded />
               </IconButton>
 
-              {/* 故障检测和紧急恢复按钮 */}
               {(error || isStale) && (
                 <IconButton
                   size="small"
@@ -837,7 +692,7 @@ const ProfilePage = () => {
             if (event.key !== 'Enter' || event.nativeEvent.isComposing) {
               return
             }
-            if (!url || disabled || loading) {
+            if (!url || loading) {
               return
             }
             event.preventDefault()
@@ -870,7 +725,7 @@ const ProfilePage = () => {
           }}
         />
         <Button
-          disabled={!url || disabled}
+          disabled={!url}
           loading={loading}
           variant="contained"
           size="small"
@@ -907,7 +762,8 @@ const ProfilePage = () => {
               mb: 1.5,
               display: 'grid',
               overflow: 'hidden',
-              gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))',
+              gridTemplateColumns:
+                'repeat(auto-fill, minmax(clamp(260px, calc((100% - 24px) / 4), 480px), 1fr))',
               gap: 1,
               px: 0.5,
             }}
@@ -915,36 +771,29 @@ const ProfilePage = () => {
             {profileItems.map((item, index) => (
               <ProfileItem
                 key={item.uid}
-                id={item.uid}
+                id={item.uid!}
                 index={index}
-                selected={(switchTarget ?? profiles.current) === item.uid}
+                selected={
+                  (profileSwitch?.profile ?? currentProfile) === item.uid
+                }
                 activating={
-                  activatings.includes(item.uid) ||
-                  visibleSwitchingProfile === item.uid
+                  activatings.includes(item.uid!) ||
+                  (profileSwitch?.showProgress === true &&
+                    profileSwitch.profile === item.uid)
                 }
                 itemData={item}
-                timerUpdateRevision={timerUpdateRevisions.get(item.uid) ?? 0}
+                timerUpdateRevision={timerRevisions.get(item.uid!) ?? 0}
                 completedUpdateRevision={
-                  completedUpdateRevisions.get(item.uid) ?? 0
+                  completedUpdateRevisions.get(item.uid!) ?? 0
                 }
                 mutateProfiles={mutateProfiles}
-                onSelect={(f) => onSelect(item.uid, f)}
-                onEdit={() => viewerRef.current?.edit(item)}
-                onSave={async (prev, curr) => {
-                  if (prev !== curr && profiles.current === item.uid) {
-                    await onEnhance(false)
-                  }
-                }}
-                onDelete={() => {
-                  if (batchMode) {
-                    toggleProfileSelection(item.uid)
-                  } else {
-                    onDelete(item.uid)
-                  }
-                }}
+                onSelect={onSelect}
+                onEdit={handleItemEdit}
+                onSave={handleItemSave}
+                onDelete={handleItemDelete}
                 batchMode={batchMode}
-                isSelected={selectedProfiles.has(item.uid)}
-                onSelectionChange={() => toggleProfileSelection(item.uid)}
+                isSelected={selectedProfiles.has(item.uid!)}
+                onSelectionChange={toggleProfileSelection}
               />
             ))}
           </Box>
@@ -984,7 +833,7 @@ const ProfilePage = () => {
       <ProfileViewer
         ref={viewerRef}
         onChange={async (isActivating) => {
-          mutateProfiles()
+          mutateProfiles().catch(console.error)
           if (isActivating) {
             await onEnhance(false)
           }

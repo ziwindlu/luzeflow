@@ -5,6 +5,7 @@ import { useVerge } from '@/hooks/use-verge'
 import delayManager, { type DelayUpdate } from '@/services/delay'
 import {
   isInteractableMember,
+  isIdleChain,
   memberDetails,
   type ResolvedProxyMember,
 } from '@/types/proxy-view'
@@ -17,7 +18,12 @@ const PRESET_PROXY_NAMES = [
   'COMPATIBLE',
 ]
 
-const identity = (_: DelayUpdate, next: DelayUpdate): DelayUpdate => next
+const identity = (previous: DelayUpdate, next: DelayUpdate): DelayUpdate =>
+  previous.delay === next.delay &&
+  previous.elapsed === next.elapsed &&
+  previous.updatedAt === next.updatedAt
+    ? previous
+    : next
 
 const INITIAL_DELAY: DelayUpdate = { delay: -1, updatedAt: 0 }
 
@@ -36,7 +42,8 @@ export function useProxyDelayState(
   const name = member.ref.name
   const details = memberDetails(member)
   const unresolved = member.kind === 'unresolved'
-  const isPreset = unresolved || PRESET_PROXY_NAMES.includes(name)
+  const isPreset =
+    unresolved || isIdleChain(member) || PRESET_PROXY_NAMES.includes(name)
   const [delayState, setDelayState] = useReducer(identity, INITIAL_DELAY)
   const { verge } = useVerge()
   const timeout = verge?.default_latency_timeout || 10000
@@ -56,7 +63,7 @@ export function useProxyDelayState(
     }
     const cachedUpdate = delayManager.getDelayUpdate(name, groupName)
     if (cachedUpdate) {
-      setDelayState({ ...cachedUpdate })
+      setDelayState(cachedUpdate)
       return
     }
 

@@ -113,6 +113,8 @@
           "updateGeoData": "تحديث البيانات الجغرافية",
           "tunnels": {
             "title": "إدارة الأنفاق",
+            "forwarding": "Port forwarding",
+            "description": "Forward a local TCP or UDP port to a specific host and port.",
             "localAddr": "عنوان الاستماع المحلي",
             "localPort": "منفذ الاستماع المحلي",
             "targetAddr": "عنوان الهدف",
@@ -290,6 +292,9 @@
       },
       "messages": {
         "portInUse": "Port {{port}} is already in use",
+        "runningPort": "المنفذ المستخدم حاليًا: {{port}}",
+        "duplicatePort": "يجب أن تستخدم المستمعات المفعّلة منافذ مختلفة",
+        "invalidPort": "أدخل منفذًا بين 1 و65535",
         "saved": "Port settings saved",
         "saveFailed": "Failed to save port settings",
         "automaticFallback": "المنفذ {{oldPort}} مستخدم، لذا تعمل هذه الجلسة على {{newPort}}. لم يتغيّر إعدادك وسيُعاد تجربة {{oldPort}} عند التشغيل التالي.",
@@ -302,6 +307,11 @@
       "variants": {
         "release": "الإصدار المستقر",
         "alpha": "الإصدار التجريبي"
+      },
+      "download": {
+        "title": "تنزيل النواة",
+        "message": "{{name}} غير مضمّنة في التطبيق ويجب تنزيلها قبل استخدامها.",
+        "confirm": "تنزيل"
       }
     },
     "liteMode": {
@@ -408,6 +418,7 @@
         "appLogMaxSize": "App Log Max Size",
         "appLogMaxCount": "App Log Max Count",
         "autoCloseConnections": "إغلاق الاتصالات تلقائيًا",
+        "autoSwitchSelectorGroup": "تبديل مجموعة select تلقائيًا",
         "autoCheckUpdate": "فحص التحديث تلقائيًا",
         "enableBuiltinEnhanced": "تفعيل التحسين المدمج",
         "proxyLayoutColumns": "أعمدة عرض الوكيل",
@@ -419,6 +430,7 @@
       },
       "tooltips": {
         "autoCloseConnections": "إنهاء الاتصالات القائمة عند تغيير اختيار مجموعة الوكيل أو وضع الوكيل",
+        "autoSwitchSelectorGroup": "في وضع القواعد، عند اختيار عقدة في مجموعة لا تمر بها حركة القواعد يتم أيضًا تحويل أول مجموعة select تحتوي عليها إلى تلك المجموعة",
         "enableBuiltinEnhanced": "معالجة توافق ملف التكوين",
         "autoDelayDetection": "يختبر زمن استجابة العقدة الحالية على نحو دوري في الخلفية",
         "defaultLatencyTest": "يُستخدم فقط لاختبار طلب HTTP العميل. لن يؤثر على ملف التكوين"
@@ -440,7 +452,6 @@
         "update": "تحديث"
       },
       "messages": {
-        "breakChangeError": "هذا الإصدار هو تحديث رئيسي ولا يدعم التحديث داخل التطبيق. يرجى إلغاء التثبيت وتنزيل الإصدار الجديد وتثبيته يدويًا",
         "available": "يتوفّر إصدار جديد"
       },
       "alerts": {
@@ -482,6 +493,56 @@
         "editPac": "تعديل PAC"
       }
     },
+    "tailscale": {
+      "title": "Tailscale",
+      "description": "Connect to a private network or use an exit node.",
+      "routing": {
+        "title": "How is traffic routed?",
+        "order": "Only traffic reaching Mihomo is affected. In Rule mode, your prepended rules take priority, then the first matching row below applies.",
+        "devices": "Tailscale device IPs\ne.g. 100.90.8.20",
+        "domains": "Configured MagicDNS names",
+        "networks": "Added IPs and subnets",
+        "other": "Other traffic",
+        "matched": "Matches an existing rule",
+        "original": "Existing rules\nDirect, proxy or block",
+        "lan": "Local network",
+        "exit": "Tailscale exit node",
+        "skip": "This skips subscription rules, including blocks.",
+        "offline": "If Tailscale is unavailable, traffic sent to it fails without switching to a regular proxy or direct connection.",
+        "disabled": "With Tailscale off, your existing rules apply. By default, enabling it sends only Tailscale device IPs through the private network."
+      },
+      "exitMode": "Exit node",
+      "exitOff": "Off",
+      "exitFallback": "Unmatched traffic only",
+      "exitAll": "All traffic",
+      "fallbackHint": "Use the exit node for the final MATCH rule. Earlier rules still apply.",
+      "allHint": "After your prepended rules and private routes, all captured traffic uses the exit node. This skips subscription rules, including blocking rules.",
+      "exitNode": "Exit node IP or auto:any",
+      "exitHint": "Enter an approved exit node’s Tailscale IP or use auto:any for automatic selection.",
+      "allowLan": "Bypass the exit node for local LAN access",
+      "exitFailed": "Could not select this exit node. Check its address and approval in your tailnet.",
+      "exitSelected": "Configured exit node {{node}}. A tailnet connection alone does not verify internet access.",
+      "enable": "Enable private network",
+      "hostname": "Device name",
+      "server": "Control server (optional)",
+      "keyHint": "Leave blank for browser sign-in. The same server and device name reuse the saved identity. Use a new name to register another device.",
+      "defaultRanges": "Route Tailscale device addresses",
+      "suffix": "MagicDNS suffix (optional)",
+      "dnsDisabled": "خدمة Mihomo DNS متوقفة. إذا تعذر حل اسم الجهاز، ففعّل Mihomo DNS أو استخدم عنوان IP للجهاز.",
+      "routes": "Additional device or subnet CIDRs",
+      "acceptRoutes": "Accept advertised subnet routes for the listed destinations",
+      "mode": "Private routing requires Rule mode. Global and Direct skip these rules.",
+      "tunHint": "Only traffic captured by Mihomo is routed. Enable TUN for apps and private addresses that bypass the system proxy. If this installs the service, save here again to sign in.",
+      "conflict": "These ranges overlap local interfaces. Check for another VPN or the Tailscale app before continuing.",
+      "override": "Use these routes",
+      "starting": "Configuration saved. Starting Tailscale…",
+      "login": "Sign in to join your private network.",
+      "openLogin": "Sign in with browser",
+      "connected": "Tailscale is connected.",
+      "approval": "Waiting for device approval by the network administrator.",
+      "authorized": "Signed in. Waiting for Tailscale to finish connecting.",
+      "unknown": "Connection unconfirmed. Check the core logs and test a device on your network."
+    },
     "tun": {
       "title": "وضع TUN",
       "fields": {
@@ -492,11 +553,13 @@
         "strictRoute": "توجيه صارم",
         "autoDetectInterface": "الكشف التلقائي عن الواجهة",
         "dnsHijack": "اختطاف DNS",
+        "dnsMode": "وضع DNS",
         "mtu": "وحدة الإرسال القصوى",
         "autoRedirect": "Auto Redirect"
       },
       "tooltips": {
         "dnsHijack": "Please use , to separate multiple DNS servers",
+        "dnsMode": "يحافظ Auto على السلوك القديم؛ يتطلب hijack تفعيل توجيه صارم على Windows أو Auto Redirect على Linux",
         "autoRedirect": "Automatically configures nftables/iptables TCP redirects"
       },
       "messages": {
@@ -508,6 +571,7 @@
     "dns": {
       "dialog": {
         "title": "DNS Overwrite",
+        "profileScope": "تُحفظ حالة مفتاح تجاوز DNS بشكل مستقل لكل ملف تعريف، وتُطبَّق على ذلك الملف فقط.",
         "warning": "If you are not familiar with these settings, please do not modify them and keep DNS Overwrite disabled"
       },
       "protection": {
@@ -654,6 +718,7 @@
         "modeUpdateFailed": "تعذّر تغيير وضع الوكيل",
         "restartFailed": "تعذّر إعادة تشغيل النواة",
         "startFailed": "تعذّر تشغيل النواة",
+        "serviceCoreStopped": "توقفت النواة التي تشغّلها الخدمة بشكل غير متوقع",
         "stopFailed": "تعذّر إيقاف النواة"
       },
       "clashService": {
@@ -661,7 +726,8 @@
         "uninstallFailed": "تعذّر إلغاء تثبيت الخدمة",
         "reinstallFailed": "تعذّر إعادة تثبيت الخدمة",
         "repairFailed": "تعذّر إصلاح الخدمة",
-        "sidecarFailed": "تعذّر المتابعة باستخدام Sidecar"
+        "sidecarFailed": "تعذّر المتابعة باستخدام Sidecar",
+        "coreAlreadyRunning": "تعذّر بدء النواة: توجد عملية نواة قيد التشغيل بالفعل. أغلق التطبيق المعني أو أنهِ العملية المتبقية، ثم أعد المحاولة. إذا استمرت المشكلة، فأعد تشغيل الكمبيوتر."
       },
       "sysproxy": {
         "privilegeRequired": "تعذّر ضبط وكيل النظام: رفض macOS التغيير لعدم كفاية الصلاحيات. ثبّت خدمة Clash Verge؛ وإن كنت مسؤولًا فيمكنك أيضًا إيقاف اشتراط كلمة سر المسؤول للإعدادات على مستوى النظام من الخيارات المتقدمة في إعدادات النظام ← الخصوصية والأمان.",
@@ -679,10 +745,17 @@
         "alreadyLatestVersion": "أنت تستخدم بالفعل أحدث إصدار من النواة",
         "changeSuccess": "تم تغيير النواة بنجاح",
         "changeFailed": "فشل تغيير النواة",
+        "coreFallback": "لم تعد Mihomo Alpha مضمّنة في التطبيق، لذلك تم الرجوع إلى نواة Mihomo. اخترها مجددًا من إعدادات نواة Clash لتنزيلها.",
         "geoDataUpdated": "تم تحديث البيانات الجغرافية"
       },
       "clashService": {
+        "appDataNotOwned": "رفضت الخدمة تشغيل النواة لأن مالك مجلد بيانات التطبيق على القرص ليس حسابك (يحدث غالبًا عندما يكون مجلد المنزل على محرك أقراص خارجي). لن يؤدي إصلاح الخدمة إلى حل المشكلة. شغّل هذا الأمر في الطرفية، ثم أعد تشغيل التطبيق:",
         "installSuccess": "تم تثبيت الخدمة بنجاح",
+        "permissionFallback": "{{reason}} تم التبديل إلى وضع Sidecar؛ يتطلب TUN صلاحيات المسؤول. اتبع الدليل للإصلاح وإعادة تثبيت الخدمة، أو شغّل التطبيق كمسؤول دون تثبيت الخدمة.",
+        "permissionWritableReason": "يمكن للحسابات العادية تعديل ملفات النواة أو أحد المجلدات الأصلية، لذا رفضت الخدمة تشغيل النواة بصلاحيات مرتفعة.",
+        "permissionRejectedReason": "تعذّر على الخدمة التأكد من أن ملفات النواة ومجلداتها آمنة للتشغيل بصلاحيات مرتفعة.",
+        "permissionRepairGuide": "عرض خطوات الإصلاح",
+        "sidecarFallback": "تعذّر على الخدمة تشغيل النواة. تم التبديل إلى وضع Sidecar؛ ولا تزال الخدمة غير متاحة.",
         "uninstallSuccess": "تم إلغاء تثبيت الخدمة بنجاح"
       },
       "updater": {
@@ -700,5 +773,12 @@
       "installing": "جاري تثبيت الخدمة...",
       "uninstalling": "Uninstalling Service..."
     }
+  },
+  "search": {
+    "placeholder": "البحث في الإعدادات",
+    "clear": "مسح البحث",
+    "back": "العودة إلى النتائج",
+    "results": "نتائج البحث",
+    "empty": "لم يتم العثور على إعدادات"
   }
 }

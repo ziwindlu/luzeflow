@@ -1,5 +1,5 @@
 use crate::{
-    config::{Config, IClashTemp, IProfiles, IVerge},
+    config::{Config, IClashTemp, IProfiles, IVerge, profiles::save_profiles},
     constants,
     core::handle,
     logging,
@@ -9,7 +9,7 @@ use crate::{
         help,
     },
 };
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use chrono::{Local, TimeZone as _};
 use clash_verge_logging::Type;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
@@ -28,8 +28,15 @@ async fn delete_snapshot_logs(log_dir: &Path) -> Result<()> {
     ];
 
     for temp_dir in temp_dirs.iter().filter(|d| d.exists()) {
-        let mut entries = fs::read_dir(temp_dir).await?;
-        while let Some(entry) = entries.next_entry().await? {
+        let mut entries = fs::read_dir(temp_dir)
+            .await
+            .with_context(|| format!("failed to read log snapshot directory {}", temp_dir.display()))?;
+        while let Some(entry) = entries.next_entry().await.with_context(|| {
+            format!(
+                "failed to read next entry in log snapshot directory {}",
+                temp_dir.display()
+            )
+        })? {
             let path = entry.path();
             if path.extension().and_then(|s| s.to_str()) == Some("log") {
                 let _ = path.remove_if_exists().await;
@@ -109,15 +116,28 @@ pub async fn delete_log() -> Result<()> {
     };
 
     if log_dir.exists() {
-        let mut log_read_dir = fs::read_dir(&log_dir).await?;
-        while let Some(entry) = log_read_dir.next_entry().await? {
+        let mut log_read_dir = fs::read_dir(&log_dir)
+            .await
+            .with_context(|| format!("failed to read log directory {}", log_dir.display()))?;
+        while let Some(entry) = log_read_dir
+            .next_entry()
+            .await
+            .with_context(|| format!("failed to read next entry in log directory {}", log_dir.display()))?
+        {
             std::mem::drop(process_file(entry).await);
         }
     }
 
     if service_log_dir.exists() {
-        let mut service_log_read_dir = fs::read_dir(service_log_dir).await?;
-        while let Some(entry) = service_log_read_dir.next_entry().await? {
+        let mut service_log_read_dir = fs::read_dir(&service_log_dir)
+            .await
+            .with_context(|| format!("failed to read service log directory {}", service_log_dir.display()))?;
+        while let Some(entry) = service_log_read_dir.next_entry().await.with_context(|| {
+            format!(
+                "failed to read next entry in service log directory {}",
+                service_log_dir.display()
+            )
+        })? {
             std::mem::drop(process_file(entry).await);
         }
     }
@@ -126,12 +146,7 @@ pub async fn delete_log() -> Result<()> {
 }
 
 #[cfg(target_os = "macos")]
-async fn is_logs_dir_writable(log_dir: &Path) -> bool {
-    if !log_dir.is_dir() {
-        logging!(warn, Type::Setup, "macOS logs path is not a directory: {:?}", log_dir);
-        return false;
-    }
-
+async fn is_logs_dir_writable(log_dir: &Path) -> std::io::Result<bool> {
     let probe_path = log_dir.join(format!(
         ".clash-verge-write-test-{}-{}",
         std::process::id(),
@@ -154,9 +169,9 @@ async fn is_logs_dir_writable(log_dir: &Path) -> bool {
                     e
                 );
             }
-            true
+            Ok(true)
         }
-        Err(e) => {
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
             logging!(
                 warn,
                 Type::Setup,
@@ -164,8 +179,9 @@ async fn is_logs_dir_writable(log_dir: &Path) -> bool {
                 log_dir,
                 e
             );
-            false
+            Ok(false)
         }
+        Err(e) => Err(e),
     }
 }
 
@@ -228,33 +244,27 @@ async fn migrate_legacy_macos_service_logs(log_dir: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Raise existing sub-floor update intervals, once per install.
-///
-/// One-off repair, not a standing rule — the UI warns about shorter intervals but still saves
-/// them, so the marker is written even when nothing needed raising.
+/// Once per install; the marker is written even when no interval needed raising.
 pub async fn migrate_short_update_intervals() -> Result<()> {
     let marker = dirs::update_interval_migrated_path()?;
     if fs::try_exists(&marker).await? {
         return Ok(());
     }
 
-    // Same order as every other writer holding it (lock, then draft permit): save_file runs
-    // inside the closure, ahead of the optimistic check, so a racing restore can't be undone.
+    // Same lock order as other writers; saving inside the closure keeps a racing restore intact.
     let _profile_write = crate::config::profiles::PROFILE_WRITE_LOCK.lock().await;
 
     let min = constants::profile::MIN_UPDATE_INTERVAL;
     let raised = Config::profiles()
         .await
         .with_data_modify(|mut profiles: IProfiles| async move {
-            // `IProfiles::new` normalises items to Some when it read the file, and returns a
-            // bare default() when it failed. A failed load also raises zero — without this the
-            // marker would burn the one shot on profiles nobody managed to load.
+            // A failed profiles load (bare default) must not burn the one-shot marker.
             if profiles.items.is_none() {
                 anyhow::bail!("profiles.yaml was not loaded; refusing to record the migration as done");
             }
             let raised = profiles.raise_short_update_intervals(min);
             if raised > 0 {
-                profiles.save_file().await?;
+                save_profiles(&profiles).await?;
             }
             Ok((profiles, raised))
         })
@@ -278,11 +288,13 @@ pub async fn migrate_short_update_intervals() -> Result<()> {
 async fn migrate_legacy_macos_logs() -> Result<()> {
     let log_dir = dirs::app_logs_dir()?;
 
-    if !log_dir.exists() {
-        return Ok(());
-    }
+    let metadata = match fs::metadata(&log_dir).await {
+        Ok(metadata) => metadata,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e.into()),
+    };
 
-    if is_logs_dir_writable(&log_dir).await {
+    if metadata.is_dir() && is_logs_dir_writable(&log_dir).await? {
         if let Err(e) = migrate_legacy_macos_service_logs(&log_dir).await {
             logging!(warn, Type::Setup, "Failed to migrate legacy macOS service logs: {e:#}");
         }
@@ -340,7 +352,6 @@ pub(super) async fn init_dns_config() -> Result<()> {
                 Value::String("*.arpa".into()),
                 Value::String("time.*.com".into()),
                 Value::String("ntp.*.com".into()),
-                Value::String("time.*.com".into()),
                 Value::String("+.market.xiaomi.com".into()),
                 Value::String("localhost.ptlogin2.qq.com".into()),
                 Value::String("*.msftncsi.com".into()),
@@ -370,14 +381,7 @@ pub(super) async fn init_dns_config() -> Result<()> {
             "nameserver-policy".into(),
             Value::Mapping(serde_yaml_ng::Mapping::new()),
         ),
-        (
-            "proxy-server-nameserver".into(),
-            Value::Sequence(vec![
-                Value::String("https://doh.pub/dns-query".into()),
-                Value::String("https://dns.alidns.com/dns-query".into()),
-                Value::String("tls://223.5.5.5".into()),
-            ]),
-        ),
+        ("proxy-server-nameserver".into(), Value::Sequence(vec![])),
         ("direct-nameserver".into(), Value::Sequence(vec![])),
         ("direct-nameserver-follow-policy".into(), Value::Bool(false)),
         (
@@ -478,14 +482,16 @@ async fn initialize_config_files() -> Result<()> {
     Ok(())
 }
 
-/// Initializes configuration required before Tauri setup.
 pub async fn init_config() -> Result<()> {
     #[cfg(target_os = "macos")]
-    migrate_legacy_macos_logs().await?;
+    let log_migration = migrate_legacy_macos_logs().await;
 
     ensure_directories().await?;
 
     initialize_config_files().await?;
+
+    #[cfg(target_os = "macos")]
+    log_migration?;
 
     AsyncHandler::spawn(|| async {
         if let Err(e) = delete_log().await {
@@ -497,19 +503,15 @@ pub async fn init_config() -> Result<()> {
     Ok(())
 }
 
-/// Initializes application resources after Tauri setup.
 pub async fn init_resources() -> Result<()> {
     let app_dir = dirs::app_home_dir()?;
     let res_dir = dirs::app_resources_dir()?;
 
-    if !app_dir.exists() {
-        std::mem::drop(fs::create_dir_all(&app_dir).await);
-    }
     if !res_dir.exists() {
-        std::mem::drop(fs::create_dir_all(&res_dir).await);
+        fs::create_dir_all(&res_dir).await?;
     }
 
-    let file_list = ["Country.mmdb", "geoip.dat", "geosite.dat"];
+    let file_list = ["Country.mmdb", "ASN.mmdb", "geoip.dat", "geosite.dat"];
 
     for file in file_list.iter() {
         let src_path = res_dir.join(file);
@@ -637,10 +639,9 @@ async fn handle_copy(src: &PathBuf, dest: &PathBuf, file: &str) {
             logging!(
                 error,
                 Type::Setup,
-                "failed to copy resources '{}' to '{:?}', {}",
-                file,
-                dest,
-                err
+                "failed to copy resource {} to {}: {err}",
+                src.display(),
+                dest.display()
             );
         }
     };

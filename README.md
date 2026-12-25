@@ -1,6 +1,6 @@
 # Luzeflow
 
-Luzeflow 是基于 Clash Verge Rev 的 macOS 桌面代理客户端。订阅、节点、连接和日志沿用上游工作台，官方 Clash Meta 内核随应用打包。桌面源码在 `apps/verge`，基线为上游 `dev` 提交 `82d76113f28ebccaa29b98379c49e2bfedebf45a`。[上游仓库](https://github.com/clash-verge-rev/clash-verge-rev) · [Luzeflow fork](https://github.com/ziwindlu/luzeflow)
+Luzeflow 是基于 Clash Verge Rev 的 macOS 桌面代理客户端。订阅、节点、连接和日志沿用上游工作台，官方 Clash Meta 内核随应用打包。桌面源码在 `apps/verge`，基线为上游 `dev` 提交 `98deac91499d0288ded7ca4251a9c87dfed5fe71`。[上游仓库](https://github.com/clash-verge-rev/clash-verge-rev) · [Luzeflow fork](https://github.com/ziwindlu/luzeflow)
 
 ## 桌面入口
 

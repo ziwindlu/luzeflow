@@ -113,6 +113,8 @@
           "updateGeoData": "更新 GeoData",
           "tunnels": {
             "title": "流量隧道管理",
+            "forwarding": "端口转发",
+            "description": "将本地 TCP 或 UDP 端口转发到指定的目标地址和端口。",
             "localAddr": "本地监听地址",
             "localPort": "本地监听端口",
             "targetAddr": "目标地址",
@@ -290,6 +292,9 @@
       },
       "messages": {
         "portInUse": "端口 {{port}} 已被占用",
+        "runningPort": "当前运行端口：{{port}}",
+        "duplicatePort": "已启用的监听端口不能重复",
+        "invalidPort": "请输入 1 至 65535 之间的端口号",
         "saved": "端口设置已保存",
         "saveFailed": "端口设置保存失败",
         "automaticFallback": "端口 {{oldPort}} 已被占用，本次运行改用 {{newPort}}。设置未更改，下次启动会重新尝试 {{oldPort}}。",
@@ -302,6 +307,11 @@
       "variants": {
         "release": "正式版",
         "alpha": "预览版"
+      },
+      "download": {
+        "title": "下载内核",
+        "message": "{{name}} 内核未随应用内置，需要下载后才能使用。",
+        "confirm": "下载"
       }
     },
     "liteMode": {
@@ -408,6 +418,7 @@
         "appLogMaxSize": "应用日志最大大小",
         "appLogMaxCount": "应用日志最大数量",
         "autoCloseConnections": "自动关闭连接",
+        "autoSwitchSelectorGroup": "选择节点时联动代理组",
         "autoCheckUpdate": "自动检查更新",
         "enableBuiltinEnhanced": "内置增强功能",
         "proxyLayoutColumns": "代理页布局列数",
@@ -419,6 +430,7 @@
       },
       "tooltips": {
         "autoCloseConnections": "当代理组选中节点或代理模式变动时，关闭已建立的连接",
+        "autoSwitchSelectorGroup": "规则模式下，在规则流量未经过的代理组中选择节点时，将首个包含该组的 select 代理组切换到该组",
         "enableBuiltinEnhanced": "配置文件的兼容性处理",
         "autoDelayDetection": "后台定时检测当前节点延迟",
         "defaultLatencyTest": "仅用于 HTTP 客户端请求测试，不会对配置文件产生影响"
@@ -440,7 +452,6 @@
         "update": "更新"
       },
       "messages": {
-        "breakChangeError": "此版本为重大更新，不支持应用内更新，请卸载后手动下载安装",
         "available": "有新版本可用"
       },
       "alerts": {
@@ -482,6 +493,56 @@
         "editPac": "编辑 PAC"
       }
     },
+    "tailscale": {
+      "title": "Tailscale",
+      "description": "连接私有网络，配置专网分流和出口节点。",
+      "routing": {
+        "title": "流量怎么走？",
+        "order": "只有进入 Mihomo 的流量才参与分流。规则模式下，前置规则优先，再按下表从上往下匹配，命中即停。",
+        "devices": "Tailscale 设备 IP\n如 100.90.8.20",
+        "domains": "指定的 MagicDNS 域名",
+        "networks": "手动添加的地址和网段",
+        "other": "其余流量",
+        "matched": "命中已有分流规则",
+        "original": "沿用原规则\n直连、代理或拦截",
+        "lan": "本地局域网",
+        "exit": "Tailscale 出口节点",
+        "skip": "此模式会跳过订阅里的分流和拦截规则。",
+        "offline": "Tailscale 连不上时，分给它的流量不会改走普通节点或直连。",
+        "disabled": "关闭时沿用原规则。按默认设置启用后，只有发往 Tailscale 设备地址的流量走专网，其他流量照旧。"
+      },
+      "exitMode": "出口节点（Exit Node）",
+      "exitOff": "不使用出口节点",
+      "exitFallback": "仅接管兜底流量",
+      "exitAll": "接管全部流量",
+      "fallbackHint": "保留已有分流规则，仅将最终 MATCH 匹配的流量交给出口节点。",
+      "allHint": "除前置规则、专网路由和已开启的局域网例外外，所有进入 Mihomo 的流量都将交给出口节点。订阅里的分流和拦截规则会被跳过。",
+      "exitNode": "出口节点 IP 或 auto:any",
+      "exitHint": "填写已获批出口节点的 Tailscale IP，或使用 auto:any 自动选择。",
+      "allowLan": "允许直接访问本地局域网",
+      "exitFailed": "无法使用指定的出口节点，请检查节点地址和出口权限。",
+      "exitSelected": "已配置出口节点 {{node}}。专网连接成功后，仍需确认该节点能访问公网。",
+      "enable": "启用私有网络",
+      "hostname": "设备名称",
+      "server": "控制服务器（可选）",
+      "keyHint": "首次注册可填一次性密钥，留空则用浏览器登录。同一服务器和设备名会复用登录身份，切换账号请更换设备名。",
+      "defaultRanges": "接管 Tailscale 设备地址",
+      "suffix": "MagicDNS 域名后缀（可选）",
+      "dnsDisabled": "Mihomo DNS 未开启。若设备域名无法解析，请开启 Mihomo DNS 或直接使用设备 IP。",
+      "routes": "额外的设备或子网 CIDR",
+      "acceptRoutes": "允许通过已发布的子网路由访问指定目标",
+      "mode": "专网分流需要规则模式。全局和直连模式会跳过这些规则。",
+      "tunHint": "仅处理进入 Mihomo 的流量。若应用或私网地址绕过系统代理，建议开启虚拟网卡模式。若因此安装了服务，请回到这里重新保存并登录。",
+      "conflict": "以下网段与本机网络接口重叠。请先检查是否已运行其他 VPN 或 Tailscale 客户端。",
+      "override": "仍使用这些路由",
+      "starting": "配置已保存，正在启动 Tailscale…",
+      "login": "请登录以加入私有网络。",
+      "openLogin": "使用浏览器登录",
+      "connected": "Tailscale 已连接。",
+      "approval": "正在等待网络管理员批准此设备。",
+      "authorized": "已登录，正在等待 Tailscale 完成连接。",
+      "unknown": "尚未确认连接。请查看内核日志，或尝试访问专网中的设备。"
+    },
     "tun": {
       "title": "虚拟网卡模式",
       "fields": {
@@ -492,11 +553,13 @@
         "strictRoute": "严格路由",
         "autoDetectInterface": "自动选择流量出口接口",
         "dnsHijack": "DNS 劫持",
+        "dnsMode": "DNS 模式",
         "mtu": "最大传输单元",
         "autoRedirect": "自动重定向"
       },
       "tooltips": {
         "dnsHijack": "多个 DNS 服务器请使用 , 分隔",
+        "dnsMode": "Auto 保持旧行为；hijack 需 Windows 开启严格路由或 Linux 开启自动重定向",
         "autoRedirect": "自动配置 nftables/iptables 的 TCP 重定向"
       },
       "messages": {
@@ -508,6 +571,7 @@
     "dns": {
       "dialog": {
         "title": "DNS 覆写",
+        "profileScope": "DNS 覆写开关按订阅独立保存，仅对对应订阅生效。",
         "warning": "如果你不清楚这里的设置请不要修改，并保持 DNS 覆写关闭"
       },
       "protection": {
@@ -654,6 +718,7 @@
         "modeUpdateFailed": "切换代理模式失败",
         "restartFailed": "重启内核失败",
         "startFailed": "启动内核失败",
+        "serviceCoreStopped": "服务运行的内核意外停止",
         "stopFailed": "停止内核失败"
       },
       "clashService": {
@@ -661,7 +726,8 @@
         "uninstallFailed": "卸载服务失败",
         "reinstallFailed": "重新安装服务失败",
         "repairFailed": "修复服务失败",
-        "sidecarFailed": "继续使用 Sidecar 失败"
+        "sidecarFailed": "继续使用 Sidecar 失败",
+        "coreAlreadyRunning": "无法启动内核：已有内核进程正在运行。请退出相关应用或清理残留进程后重试。若仍无法解决，请重启电脑。"
       },
       "sysproxy": {
         "privilegeRequired": "无法设置系统代理：macOS 以权限不足为由拒绝了这次修改。请安装 Clash Verge 服务；管理员也可以在系统设置 → 隐私与安全性的高级选项中，关闭访问系统范围设置需要管理员密码的要求。",
@@ -679,10 +745,17 @@
         "alreadyLatestVersion": "已经是最新内核版本",
         "changeSuccess": "内核切换成功",
         "changeFailed": "无法切换内核",
+        "coreFallback": "Mihomo Alpha 内核不再随应用内置，已切换回 Mihomo 内核。如需继续使用，请在 Clash 内核设置中重新选择并下载。",
         "geoDataUpdated": "已更新 GeoData"
       },
       "clashService": {
+        "appDataNotOwned": "服务拒绝启动内核：磁盘上应用数据目录的所有者不是当前账户（常见于用户目录位于外置磁盘）。修复服务无法解决此问题，请在终端运行以下命令，然后重启软件：",
         "installSuccess": "已成功安装服务",
+        "permissionFallback": "{{reason}} 已切换到普通模式（Sidecar），普通权限下无法使用 TUN。可按文档修复后重装服务；不想或不会修复时，可直接以管理员身份运行软件，无需安装服务。",
+        "permissionWritableReason": "内核文件或上级文件夹允许普通账户修改，服务为防止内核被替换而拒绝高权限运行。",
+        "permissionRejectedReason": "服务无法确认内核文件及所在目录是否安全，已拒绝高权限运行。",
+        "permissionRepairGuide": "查看修复方法",
+        "sidecarFallback": "服务无法启动内核，已降级为 Sidecar 模式运行，服务仍不可用。",
         "uninstallSuccess": "已成功卸载服务"
       },
       "updater": {
@@ -700,5 +773,12 @@
       "installing": "安装服务中...",
       "uninstalling": "卸载服务中..."
     }
+  },
+  "search": {
+    "placeholder": "搜索设置",
+    "clear": "清空搜索",
+    "back": "返回结果",
+    "results": "搜索结果",
+    "empty": "未找到设置"
   }
 }

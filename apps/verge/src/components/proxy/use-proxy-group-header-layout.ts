@@ -25,15 +25,12 @@ export const useProxyGroupHeaderLayout = () => {
 
   const onDragEnd = useCallback(
     async (event: DragEndEvent) => {
-      // Blocks only accept their counterpart, so any drop target means a swap.
       const { operation, canceled } = event
       if (canceled || !operation.source || !operation.target) return
 
       const position = toolsOnLeft ? 'right' : 'left'
-      mutateVerge(
-        (prev) =>
-          prev ? { ...prev, proxy_group_tools_position: position } : prev,
-        false,
+      mutateVerge((prev) =>
+        prev ? { ...prev, proxy_group_tools_position: position } : prev,
       )
       try {
         await patchVerge({ proxy_group_tools_position: position })

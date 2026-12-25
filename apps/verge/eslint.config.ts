@@ -7,15 +7,165 @@ import pluginImportX from 'eslint-plugin-import-x'
 import pluginReactCompiler from 'eslint-plugin-react-compiler'
 import pluginReactHooks from 'eslint-plugin-react-hooks'
 import pluginReactRefresh from 'eslint-plugin-react-refresh'
-import PluginSukka from 'eslint-plugin-sukka'
 import pluginUnusedImports from 'eslint-plugin-unused-imports'
 import globals from 'globals'
 import tseslint from 'typescript-eslint'
+
+const report = process.env.CVR_LINT_REPORT === '1'
+const nodeScripts = [
+  'scripts-workflow/release.mjs',
+  '.githooks/setup.mjs',
+  'scripts/{build,checks,ci,contract,i18n,lib,release}/*.mjs',
+]
+const localStorageRestriction = {
+  globals: ['localStorage'],
+  checkGlobalObject: true,
+}
+
+const serviceBoundary = {
+  target: './src/services',
+  from: './src/components',
+  message: 'Services must not depend on UI components.',
+}
+const storeBoundary = {
+  target: './src/store',
+  from: './src/hooks/use-local-storage.ts',
+  message: 'Keep persistence outside the event store.',
+}
+const storageHook = {
+  regex: '^ahooks/(es|lib)/useLocalStorageState(/|$)',
+  message: storeBoundary.message,
+}
+
+const boundaryRules = (
+  layer?: 'services' | 'store',
+  { allowCommands = false, allowInvoke = false, allowEvents = false } = {},
+) => {
+  const staticImport = (value: string) =>
+    layer
+      ? `ImportExpression[source.value=${value}]`
+      : `ImportExpression:matches([source.value=${value}], [source.expressions.length=0][source.quasis.0.value.cooked=${value}])`
+  const paths = [
+    ...(!allowInvoke
+      ? [
+          {
+            name: '@tauri-apps/api/core',
+            importNames: ['invoke'],
+            allowTypeImports: true,
+            message: 'Invoke backend commands through services/cmds.',
+          },
+        ]
+      : []),
+    ...(!allowEvents
+      ? [
+          {
+            name: '@tauri-apps/api/event',
+            importNames: ['listen', 'emit', 'emitTo', 'once'],
+            allowTypeImports: true,
+            message:
+              'The event bus owns Tauri event subscriptions and emissions.',
+          },
+        ]
+      : []),
+  ]
+  const patterns = allowCommands
+    ? []
+    : [
+        {
+          regex: '(^|/)bindings(\\.ts)?$',
+          importNames: ['commands'],
+          allowTypeImports: true,
+          message:
+            'Only services/cmds may import generated command implementations.',
+        },
+      ]
+  const modules = [
+    ...(!allowInvoke ? ['@tauri-apps/api/core'] : []),
+    ...(!allowEvents ? ['@tauri-apps/api/event'] : []),
+  ]
+  const syntax = modules.flatMap((name) => [
+    {
+      selector: staticImport(`'${name}'`),
+      message:
+        'Use the owned IPC service boundary instead of dynamically importing Tauri APIs.',
+    },
+    {
+      selector: `CallExpression[callee.name='require'][arguments.0.value='${name}']`,
+      message:
+        'Use the owned IPC service boundary instead of requiring Tauri APIs.',
+    },
+    {
+      selector: `TSImportEqualsDeclaration[moduleReference.expression.value='${name}']`,
+      message: 'Use the owned IPC service boundary for Tauri APIs.',
+    },
+  ])
+  if (!allowCommands) {
+    syntax.push(
+      {
+        selector: staticImport('/bindings(\\.ts)?$/'),
+        message:
+          'Only services/cmds may load generated command implementations.',
+      },
+      {
+        selector:
+          "CallExpression[callee.name='require'][arguments.0.value=/bindings(\\.ts)?$/]",
+        message:
+          'Only services/cmds may load generated command implementations.',
+      },
+      {
+        selector:
+          'TSImportEqualsDeclaration[moduleReference.expression.value=/bindings(\\.ts)?$/]',
+        message:
+          'Only services/cmds may load generated command implementations.',
+      },
+    )
+  }
+  if (layer) {
+    syntax.push({
+      selector:
+        'ImportExpression[source.type="TemplateLiteral"][source.expressions.length=0]',
+      message:
+        'Use quotes for static import paths so import-x can check module boundaries.',
+    })
+  }
+  if (layer === 'store') {
+    paths.push({
+      name: 'ahooks',
+      importNames: ['useLocalStorageState'],
+      allowTypeImports: true,
+      message: storeBoundary.message,
+    })
+    const hook = storageHook.regex.replaceAll('/', '\\/')
+    syntax.push(
+      { selector: staticImport(`/${hook}/`), message: storeBoundary.message },
+      {
+        selector: `CallExpression[callee.name='require'][arguments.0.value=/${hook}/]`,
+        message: storeBoundary.message,
+      },
+      {
+        selector:
+          'VariableDeclarator[init.name=/^(window|self|globalThis)$/] > ObjectPattern > Property:matches([key.name="localStorage"], [key.value="localStorage"])',
+        message: storeBoundary.message,
+      },
+    )
+  }
+  return {
+    'no-restricted-imports': [
+      'error',
+      {
+        paths,
+        patterns: layer === 'store' ? [...patterns, storageHook] : patterns,
+      },
+    ],
+    'no-restricted-syntax': ['error', ...syntax],
+  }
+}
 
 export default defineConfig([
   pluginESx.configs['flat/restrict-to-es2022'],
   {
     files: ['**/*.{js,mjs,cjs,ts,mts,cts,jsx,tsx}'],
+    ignores: nodeScripts,
 
     plugins: {
       js: eslintJS,
@@ -26,7 +176,6 @@ export default defineConfig([
       'import-x': pluginImportX,
       'react-refresh': pluginReactRefresh,
       'unused-imports': pluginUnusedImports,
-      sukka: PluginSukka,
     },
 
     extends: [
@@ -36,13 +185,11 @@ export default defineConfig([
     ],
 
     languageOptions: {
-      globals: globals.browser,
       parserOptions: {
         projectService: {
           allowDefaultProject: [
             'eslint.config.ts',
             `vite.config.mts`,
-            'scripts/*.mjs',
             'tests/*.ts',
             'src/polyfills/*.js',
             'tests/*.mjs',
@@ -95,7 +242,6 @@ export default defineConfig([
       '@eslint-react/no-unused-class-component-members': 'error',
       '@eslint-react/no-unused-state': 'error',
       '@eslint-react/jsx-no-useless-fragment': 'warn',
-      'sukka/react-prefer-destructuring-assignment': 'warn',
 
       // TypeScript
       '@typescript-eslint/no-explicit-any': 'off',
@@ -143,14 +289,40 @@ export default defineConfig([
     },
   },
   {
-    files: ['scripts/*.mjs'],
-
-    languageOptions: {
-      globals: {
-        ...globals.browser,
-        ...globals.node,
-      },
+    files: ['**/*.{js,mjs,cjs,ts,mts,cts,jsx,tsx}'],
+    ignores: [
+      ...nodeScripts,
+      'scripts/perf/*.{mjs,mts}',
+      'eslint.config.ts',
+      'vite.config.mts',
+    ],
+    languageOptions: { globals: globals.browser },
+  },
+  {
+    files: ['eslint.config.ts', 'vite.config.mts'],
+    languageOptions: { globals: globals.node },
+  },
+  {
+    files: nodeScripts,
+    extends: [eslintJS.configs.recommended],
+    languageOptions: { globals: globals.node },
+    rules: {
+      'es-x/no-hashbang': 'off',
+      'no-empty': ['warn', { allowEmptyCatch: true }],
+      'no-unused-vars': [
+        'warn',
+        {
+          varsIgnorePattern: '^_',
+          args: 'after-used',
+          argsIgnorePattern: '^_',
+          caughtErrorsIgnorePattern: '^ignore',
+        },
+      ],
     },
+  },
+  {
+    files: ['scripts/release/release.mjs'],
+    rules: { 'es-x/no-object-groupby': 'off' },
   },
   {
     files: ['scripts/perf/*.{mjs,mts}'],
@@ -160,6 +332,95 @@ export default defineConfig([
         projectService: false,
         project: './scripts/perf/tsconfig.node.json',
       },
+    },
+  },
+  {
+    files: ['src/**/*.{ts,tsx,js,jsx,mts,mjs}'],
+    rules: {
+      ...boundaryRules(),
+      ...(report && {
+        'no-restricted-globals': ['warn', localStorageRestriction],
+      }),
+    },
+  },
+  {
+    files: ['src/**/*.{ts,tsx}'],
+    rules: {
+      '@typescript-eslint/await-thenable': 'error',
+      '@typescript-eslint/no-misused-promises': [
+        'error',
+        { checksVoidReturn: { attributes: false } },
+      ],
+      '@typescript-eslint/no-floating-promises': [
+        'error',
+        { ignoreVoid: true },
+      ],
+      '@typescript-eslint/no-base-to-string': 'error',
+      '@typescript-eslint/no-misused-spread': 'error',
+      '@typescript-eslint/no-for-in-array': 'error',
+      '@typescript-eslint/no-array-delete': 'error',
+      '@typescript-eslint/prefer-find': 'error',
+      'no-useless-concat': 'error',
+      '@typescript-eslint/switch-exhaustiveness-check': [
+        'error',
+        { considerDefaultExhaustiveForUnions: true },
+      ],
+      ...(report && {
+        '@typescript-eslint/no-unsafe-argument': 'warn',
+        '@typescript-eslint/no-unnecessary-type-assertion': 'warn',
+        '@typescript-eslint/no-unsafe-type-assertion': 'warn',
+        '@typescript-eslint/no-unnecessary-condition': 'warn',
+        '@typescript-eslint/no-explicit-any': 'warn',
+        'react-hooks/set-state-in-effect': 'warn',
+      }),
+    },
+  },
+  {
+    files: ['src/{services,store}/**/*.{ts,tsx,js,jsx,mts,mjs}'],
+    rules: {
+      'import-x/no-restricted-paths': [
+        'error',
+        { zones: [serviceBoundary, storeBoundary] },
+      ],
+    },
+  },
+  {
+    files: ['src/store/**/*.{ts,tsx,js,jsx,mts,mjs}'],
+    rules: {
+      ...boundaryRules('store'),
+      'no-restricted-globals': ['error', localStorageRestriction],
+    },
+  },
+  {
+    files: ['src/services/**/*.{ts,tsx,js,jsx,mts,mjs}'],
+    rules: boundaryRules('services'),
+  },
+  {
+    files: ['src/services/cmds.ts'],
+    rules: boundaryRules('services', { allowCommands: true }),
+  },
+  {
+    files: ['src/services/bindings.ts'],
+    rules: boundaryRules('services', {
+      allowCommands: true,
+      allowInvoke: true,
+    }),
+  },
+  {
+    files: ['src/services/bus/**/*.{ts,tsx}'],
+    rules: boundaryRules('services', { allowEvents: true }),
+  },
+  {
+    files: [
+      'src/components/proxy/proxy-chain.tsx',
+      'src/components/proxy/proxy-groups-chain.tsx',
+      'src/pages/proxies.tsx',
+    ],
+    rules: {
+      '@typescript-eslint/no-floating-promises': [
+        'error',
+        { ignoreVoid: false },
+      ],
     },
   },
 ])

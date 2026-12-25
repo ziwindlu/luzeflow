@@ -7,39 +7,40 @@
 //! the running core is executing from, so no page validation can fail.
 
 use crate::{
-    config::Config,
-    core::{CoreManager, manager::RunningMode},
-    utils::network::{NetworkManager, ProxyType},
+    config::{Config, IVerge},
+    core::{CoreManager, manager::RunningMode, updater::DownloadEvent},
+    utils::{
+        dirs,
+        network::{NetworkManager, ProxyType},
+    },
 };
 use anyhow::{Context as _, Result, anyhow, bail};
 use clash_verge_logging::{Type, logging};
 use std::{
-    env::current_exe,
     ffi::OsStr,
     fs::File,
     path::{Path, PathBuf},
     process::Command,
-    sync::atomic::{AtomicU64, Ordering},
+    sync::atomic::{AtomicBool, AtomicU64, Ordering},
 };
+use tokio_util::sync::CancellationToken;
 
 const RELEASE_VERSION_URL: &str = "https://github.com/MetaCubeX/mihomo/releases/latest/download/version.txt";
 const ALPHA_BASE_URL: &str = "https://github.com/MetaCubeX/mihomo/releases/download/Prerelease-Alpha";
 const RELEASE_DOWNLOAD_URL: &str = "https://github.com/MetaCubeX/mihomo/releases/download";
 const VERSION_TIMEOUT_SECS: u64 = 20;
-const PACKAGE_TIMEOUT_SECS: u64 = 300;
-/// Well above any real core package, low enough that a wrong response cannot exhaust memory.
+const PACKAGE_STALL_SECS: u64 = 30;
 const MAX_PACKAGE_BYTES: usize = 64 * 1024 * 1024;
 
 static STAGING_GENERATION: AtomicU64 = AtomicU64::new(0);
 /// `.rollback` and `.old` are fixed paths, so two upgrades must not overlap.
 static UPGRADE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+static DOWNLOAD_CANCEL: parking_lot::Mutex<Option<CancellationToken>> = parking_lot::Mutex::new(None);
 
-#[derive(Debug, serde::Serialize)]
+#[derive(Debug, serde::Serialize, specta::Type)]
 pub struct CoreUpgradeReport {
     /// False when the managed core was already at the latest version.
     pub upgraded: bool,
-    pub from: std::string::String,
-    pub to: std::string::String,
 }
 
 pub async fn upgrade_core(force: bool) -> Result<CoreUpgradeReport> {
@@ -47,7 +48,7 @@ pub async fn upgrade_core(force: bool) -> Result<CoreUpgradeReport> {
     let core = Config::verge().await.latest_arc().get_valid_clash_core();
     tracing::Span::current().record("core", tracing::field::display(&core));
     let alpha = core.ends_with("-alpha");
-    let target = managed_core_path(&core)?;
+    let target = dirs::clash_core_path(&core)?;
 
     // A core already broken by the in-place updater cannot report a version; upgrading is the repair.
     let installed = read_core_version(&target).unwrap_or_else(|error| {
@@ -62,21 +63,14 @@ pub async fn upgrade_core(force: bool) -> Result<CoreUpgradeReport> {
     logging!(debug, Type::Core, "core upgrade: latest version resolved via {proxy:?}");
 
     if !force && installed == latest {
-        return Ok(CoreUpgradeReport {
-            upgraded: false,
-            from: installed,
-            to: latest,
-        });
+        return Ok(CoreUpgradeReport { upgraded: false });
     }
 
-    let package = download_package(proxy, alpha, &latest).await?;
+    let package = download_package(proxy, alpha, &latest, &|_| {}).await?;
     let staged = stage_core(&target, &package, &latest)?;
 
-    // A hard link keeps the previous core reachable without touching the inode the running
-    // core executes from, so publishing below stays one atomic rename.
     let rollback = target.with_file_name(format!(".{core}.rollback"));
     let _ = std::fs::remove_file(&rollback);
-    // Nothing to roll back to when the core we are replacing could not report a version.
     let restorable = !installed.is_empty() && std::fs::hard_link(&target, &rollback).is_ok();
 
     // Decided before anything can crash: after a failed restart the mode reads NotRunning, which
@@ -84,10 +78,6 @@ pub async fn upgrade_core(force: bool) -> Result<CoreUpgradeReport> {
     let service_mode = matches!(*CoreManager::global().get_running_mode(), RunningMode::Service);
 
     let mut result = staged.publish(&target);
-    // The Service executes its own administrator-approved copy, never this file; hand the new
-    // bytes over before the restart below asks for them, or a service-mode restart would keep
-    // running the previous core while the app reports the new version. Sidecar mode runs the
-    // file directly and gets no elevation prompt.
     let service_staging = if result.is_ok() && service_mode {
         result =
             crate::core::service::stage_approved_core(&target).context("core replaced but not accepted by the service");
@@ -117,12 +107,6 @@ pub async fn upgrade_core(force: bool) -> Result<CoreUpgradeReport> {
             && std::fs::rename(&rollback, &target).is_ok()
         {
             logging!(warn, Type::Core, "core upgrade: rolled back to {installed:?}");
-            // Only a staging that SUCCEEDED left the failing bytes in the approved copy, and only
-            // then must the restore reach it too — otherwise the restart below would spawn the
-            // very core that just failed. Refused or never-attempted staging left the approved
-            // copy untouched, and re-staging would raise an elevation prompt for a no-op. This is
-            // deliberately not gated on the current running mode, which reads NotRunning after
-            // the very crash being rolled back.
             if matches!(service_staging, ServiceStaging::Succeeded)
                 && let Err(stage_error) = crate::core::service::stage_approved_core(&target)
             {
@@ -150,20 +134,9 @@ pub async fn upgrade_core(force: bool) -> Result<CoreUpgradeReport> {
     #[cfg(windows)]
     let _ = std::fs::remove_file(target.with_extension("old"));
 
-    Ok(CoreUpgradeReport {
-        upgraded: true,
-        from: installed,
-        to: latest,
-    })
+    Ok(CoreUpgradeReport { upgraded: true })
 }
 
-/// Whether this upgrade handed bytes to the Service's approved core directory.
-///
-/// Three states matter, not two: a staging that never ran (publish failed, or sidecar mode) left
-/// the approved copy alone just like a refused one, but only a SUCCEEDED staging obliges the
-/// rollback path to restore that copy as well. A user who upgrades in sidecar mode and later
-/// switches to service mode runs the previously approved core until the next elevated
-/// (re)install or upgrade; the Service logs that drift on every spawn.
 #[derive(Clone, Copy)]
 enum ServiceStaging {
     NotAttempted,
@@ -171,17 +144,50 @@ enum ServiceStaging {
     Refused,
 }
 
-/// The sidecar next to the app executable. On macOS development builds the Service runs a
-/// staged copy of this file, so writing here is what makes an upgrade survive the next start.
-fn managed_core_path(core: &str) -> Result<PathBuf> {
-    let extension = if cfg!(windows) { ".exe" } else { "" };
-    let path = current_exe()
-        .context("failed to locate the current executable")?
-        .with_file_name(format!("{core}{extension}"));
-    Ok(path)
+/// Installs a core that is not bundled with the app; returns false when cancelled.
+pub async fn download_core(core: &str, on_event: impl Fn(DownloadEvent) + Sync) -> Result<bool> {
+    if core == IVerge::BUNDLED_CLASH_CORE || !IVerge::VALID_CLASH_CORES.contains(&core) {
+        bail!("clash core {core} cannot be downloaded");
+    }
+    // A download waiting here has no cancel token yet, so it must not queue behind an upgrade.
+    let _serialized = UPGRADE_LOCK
+        .try_lock()
+        .context("another core upgrade or download is in progress")?;
+    let target = dirs::clash_core_path(core)?;
+    if target.is_file() {
+        return Ok(true);
+    }
+
+    let cancel = CancellationToken::new();
+    *DOWNLOAD_CANCEL.lock() = Some(cancel.clone());
+    let installed = tokio::select! {
+        installed = install_core(core, &target, &on_event) => installed,
+        () = cancel.cancelled() => Ok(()),
+    };
+    DOWNLOAD_CANCEL.lock().take();
+    installed?;
+    // A cancel that raced the last poll still wins.
+    Ok(!cancel.is_cancelled())
 }
 
-/// Pins the package to the resolved version, so a release moving on mid-upgrade cannot 404.
+pub fn cancel_core_download() {
+    // Cancelled under the lock, so the state `download_core` reads after taking the token back is final.
+    let mut slot = DOWNLOAD_CANCEL.lock();
+    if let Some(cancel) = slot.take() {
+        cancel.cancel();
+    }
+}
+
+async fn install_core(core: &str, target: &Path, on_event: &(dyn Fn(DownloadEvent) + Sync)) -> Result<()> {
+    let alpha = core.ends_with("-alpha");
+    let (proxy, latest) = resolve_latest_version(alpha).await?;
+    let package = download_package(proxy, alpha, &latest, on_event).await?;
+    if let Some(directory) = target.parent() {
+        std::fs::create_dir_all(directory).with_context(|| format!("failed to create {}", directory.display()))?;
+    }
+    stage_core(target, &package, &latest)?.publish(target)
+}
+
 fn package_url(alpha: bool, version: &str) -> Result<std::string::String> {
     let asset = asset_base_name(alpha)?;
     let extension = if cfg!(windows) { "zip" } else { "gz" };
@@ -192,7 +198,7 @@ fn package_url(alpha: bool, version: &str) -> Result<std::string::String> {
     })
 }
 
-/// Mirrors the asset map in `scripts/prebuild.mjs` so an upgrade keeps the build variant
+/// Mirrors the asset map in `scripts/build/prebuild.mjs` so an upgrade keeps the build variant
 /// the bundled sidecar was taken from.
 fn asset_base_name(alpha: bool) -> Result<&'static str> {
     let arch = std::env::consts::ARCH;
@@ -226,7 +232,6 @@ fn asset_base_name(alpha: bool) -> Result<&'static str> {
     Ok(name)
 }
 
-/// Returns the proxy that reached GitHub so the package download reuses it.
 #[tracing::instrument(skip_all, level = "debug", fields(alpha))]
 async fn resolve_latest_version(alpha: bool) -> Result<(ProxyType, std::string::String)> {
     let url = if alpha {
@@ -279,7 +284,6 @@ async fn resolve_latest_version(alpha: bool) -> Result<(ProxyType, std::string::
     Err(last_error.unwrap_or_else(|| anyhow!("failed to read the latest core version from {url}")))
 }
 
-/// Keeps error pages, and anything that could steer the package URL, out of the version.
 fn is_usable_version(version: &str) -> bool {
     version.starts_with(|c: char| c.is_ascii_alphanumeric())
         && version.len() <= 64
@@ -288,17 +292,35 @@ fn is_usable_version(version: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
 }
 
-async fn download_package(proxy: ProxyType, alpha: bool, version: &str) -> Result<Vec<u8>> {
+async fn download_package(
+    proxy: ProxyType,
+    alpha: bool,
+    version: &str,
+    on_event: &(dyn Fn(DownloadEvent) + Sync),
+) -> Result<Vec<u8>> {
     let url = package_url(alpha, version)?;
     logging!(info, Type::Core, "core upgrade: downloading {url}");
 
-    NetworkManager::new()
-        .get_bytes(&url, proxy, Some(PACKAGE_TIMEOUT_SECS), MAX_PACKAGE_BYTES)
+    let started = AtomicBool::new(false);
+    let package = NetworkManager::new()
+        .get_bytes(
+            &url,
+            proxy,
+            PACKAGE_STALL_SECS,
+            MAX_PACKAGE_BYTES,
+            &|chunk_length, content_length| {
+                if !started.swap(true, Ordering::Relaxed) {
+                    on_event(DownloadEvent::Started { content_length });
+                }
+                on_event(DownloadEvent::Progress { chunk_length });
+            },
+        )
         .await
-        .with_context(|| format!("failed to download {url}"))
+        .with_context(|| format!("failed to download {url}"))?;
+    on_event(DownloadEvent::Finished);
+    Ok(package)
 }
 
-/// A staged core that is removed unless publishing renamed it away.
 struct StagedCore {
     path: PathBuf,
 }
@@ -318,8 +340,6 @@ impl Drop for StagedCore {
     }
 }
 
-/// Unpacks, permits, signs and runs the new core before it is allowed anywhere near the
-/// live path, so a bad download can never replace a working core.
 fn stage_core(target: &Path, package: &[u8], version: &str) -> Result<StagedCore> {
     let directory = target
         .parent()
@@ -359,24 +379,31 @@ fn stage_core(target: &Path, package: &[u8], version: &str) -> Result<StagedCore
 }
 
 fn create_staging_file(directory: &Path, core_name: &OsStr) -> Result<(PathBuf, File)> {
-    for _ in 0..32 {
-        let generation = STAGING_GENERATION.fetch_add(1, Ordering::Relaxed);
-        let path = directory.join(format!(
-            ".{}.{}.{generation}.tmp",
-            core_name.to_string_lossy(),
-            std::process::id()
-        ));
+    use clash_verge_task::retry::{RetryError, RetryPolicy, retry_sync};
+    retry_sync(
+        RetryPolicy::fixed(
+            std::num::NonZeroUsize::MIN.saturating_add(31),
+            std::time::Duration::ZERO,
+        ),
+        |_| {
+            let generation = STAGING_GENERATION.fetch_add(1, Ordering::Relaxed);
+            let path = directory.join(format!(
+                ".{}.{}.{generation}.tmp",
+                core_name.to_string_lossy(),
+                std::process::id()
+            ));
 
-        match File::options().write(true).create_new(true).open(&path) {
-            Ok(file) => return Ok((path, file)),
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(error) => {
-                return Err(error).with_context(|| format!("failed to create {}", path.display()));
+            match File::options().write(true).create_new(true).open(&path) {
+                Ok(file) => Ok((path, file)),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Err(RetryError::Retry(
+                    anyhow::anyhow!("failed to create a unique staging file in {}", directory.display()),
+                )),
+                Err(error) => Err(RetryError::Stop(
+                    anyhow::Error::from(error).context(format!("failed to create {}", path.display())),
+                )),
             }
-        }
-    }
-
-    bail!("failed to create a unique staging file in {}", directory.display())
+        },
+    )
 }
 
 #[cfg(windows)]
@@ -414,7 +441,6 @@ impl StagedCore {
             .with_context(|| format!("failed to move the running core aside from {}", target.display()))?;
 
         if let Err(error) = std::fs::rename(&self.path, target) {
-            // Say where the old core went when it cannot be put back either.
             return match std::fs::rename(&displaced, target) {
                 Ok(()) => Err(error).with_context(|| format!("failed to publish the core to {}", target.display())),
                 Err(restore) => Err(error).with_context(|| {
@@ -448,7 +474,6 @@ fn new_command(program: impl AsRef<OsStr>) -> Command {
     Command::new(program)
 }
 
-/// Parses the version out of `Mihomo Meta v1.19.30 darwin arm64 with go1.22.12 ...`.
 fn read_core_version(path: &Path) -> Result<std::string::String> {
     let output = new_command(path)
         .arg("-v")
@@ -490,8 +515,8 @@ mod tests {
 
     #[test]
     fn package_urls_pin_the_resolved_version() {
-        let release = package_url(false, "v1.19.30").unwrap_or_default();
-        let alpha = package_url(true, "alpha-c0e43eb").unwrap_or_default();
+        let release = package_url(false, "v1.19.30").unwrap();
+        let alpha = package_url(true, "alpha-c0e43eb").unwrap();
         assert!(release.contains("/releases/download/v1.19.30/"), "{release}");
         assert!(
             release.ends_with("-v1.19.30.gz") || release.ends_with("-v1.19.30.zip"),

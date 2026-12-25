@@ -113,6 +113,8 @@
           "updateGeoData": "به‌روزرسانی GeoData",
           "tunnels": {
             "title": "مدیریت تونل‌ها",
+            "forwarding": "Port forwarding",
+            "description": "Forward a local TCP or UDP port to a specific host and port.",
             "localAddr": "آدرس شنود محلی",
             "localPort": "پورت شنود محلی",
             "targetAddr": "آدرس هدف",
@@ -290,6 +292,9 @@
       },
       "messages": {
         "portInUse": "Port {{port}} is already in use",
+        "runningPort": "درگاه فعلی: {{port}}",
+        "duplicatePort": "شنونده‌های فعال باید از درگاه‌های متفاوت استفاده کنند",
+        "invalidPort": "شمارهٔ درگاهی بین 1 و 65535 وارد کنید",
         "saved": "Port settings saved",
         "saveFailed": "Failed to save port settings",
         "automaticFallback": "پورت {{oldPort}} در حال استفاده بود، بنابراین این اجرا از {{newPort}} استفاده می‌کند. تنظیم شما تغییر نکرده و در اجرای بعدی {{oldPort}} دوباره امتحان می‌شود.",
@@ -302,6 +307,11 @@
       "variants": {
         "release": "نسخه نهایی",
         "alpha": "نسخه آلفا"
+      },
+      "download": {
+        "title": "دانلود هسته",
+        "message": "{{name}} همراه برنامه ارائه نمی‌شود و پیش از استفاده باید دانلود شود.",
+        "confirm": "دانلود"
       }
     },
     "liteMode": {
@@ -408,6 +418,7 @@
         "appLogMaxSize": "App Log Max Size",
         "appLogMaxCount": "App Log Max Count",
         "autoCloseConnections": "بستن خودکار اتصالات",
+        "autoSwitchSelectorGroup": "تغییر خودکار گروه select",
         "autoCheckUpdate": "بررسی خودکار به‌روزرسانی",
         "enableBuiltinEnhanced": "فعال کردن تقویت داخلی",
         "proxyLayoutColumns": "ستون چیدمان پراکسی",
@@ -419,6 +430,7 @@
       },
       "tooltips": {
         "autoCloseConnections": "اتصالات برقرار شده را هنگام تغییر انتخاب گروه پروکسی یا حالت پروکسی خاتمه دهید",
+        "autoSwitchSelectorGroup": "در حالت قانون، با انتخاب یک گره در گروهی که ترافیک قوانین از آن عبور نمی‌کند، اولین گروه select شامل آن نیز به همان گروه تغییر می‌کند",
         "enableBuiltinEnhanced": "مدیریت سازگاری برای فایل پیکربندی",
         "autoDelayDetection": "به‌صورت دوره‌ای تأخیر گره فعلی را در پس‌زمینه آزمایش می‌کند",
         "defaultLatencyTest": "فقط برای تست درخواست‌های کلاینت HTTP استفاده می‌شود و بر فایل پیکربندی تأثیری نخواهد داشت"
@@ -440,7 +452,6 @@
         "update": "به‌روزرسانی"
       },
       "messages": {
-        "breakChangeError": "این نسخه یک به‌روزرسانی اساسی است و پشتیبانی از به‌روزرسانی درون برنامه را پشتیبانی نمی‌کند. لطفاً پس از حذف، دستی دانلود و نصب کنید.",
         "available": "نسخه جدیدی در دسترس است"
       },
       "alerts": {
@@ -482,6 +493,56 @@
         "editPac": "ویرایش PAC"
       }
     },
+    "tailscale": {
+      "title": "Tailscale",
+      "description": "Connect to a private network or use an exit node.",
+      "routing": {
+        "title": "How is traffic routed?",
+        "order": "Only traffic reaching Mihomo is affected. In Rule mode, your prepended rules take priority, then the first matching row below applies.",
+        "devices": "Tailscale device IPs\ne.g. 100.90.8.20",
+        "domains": "Configured MagicDNS names",
+        "networks": "Added IPs and subnets",
+        "other": "Other traffic",
+        "matched": "Matches an existing rule",
+        "original": "Existing rules\nDirect, proxy or block",
+        "lan": "Local network",
+        "exit": "Tailscale exit node",
+        "skip": "This skips subscription rules, including blocks.",
+        "offline": "If Tailscale is unavailable, traffic sent to it fails without switching to a regular proxy or direct connection.",
+        "disabled": "With Tailscale off, your existing rules apply. By default, enabling it sends only Tailscale device IPs through the private network."
+      },
+      "exitMode": "Exit node",
+      "exitOff": "Off",
+      "exitFallback": "Unmatched traffic only",
+      "exitAll": "All traffic",
+      "fallbackHint": "Use the exit node for the final MATCH rule. Earlier rules still apply.",
+      "allHint": "After your prepended rules and private routes, all captured traffic uses the exit node. This skips subscription rules, including blocking rules.",
+      "exitNode": "Exit node IP or auto:any",
+      "exitHint": "Enter an approved exit node’s Tailscale IP or use auto:any for automatic selection.",
+      "allowLan": "Bypass the exit node for local LAN access",
+      "exitFailed": "Could not select this exit node. Check its address and approval in your tailnet.",
+      "exitSelected": "Configured exit node {{node}}. A tailnet connection alone does not verify internet access.",
+      "enable": "Enable private network",
+      "hostname": "Device name",
+      "server": "Control server (optional)",
+      "keyHint": "Leave blank for browser sign-in. The same server and device name reuse the saved identity. Use a new name to register another device.",
+      "defaultRanges": "Route Tailscale device addresses",
+      "suffix": "MagicDNS suffix (optional)",
+      "dnsDisabled": "Mihomo DNS خاموش است. اگر نام دستگاه شناسایی نشد، Mihomo DNS را روشن کنید یا از نشانی IP دستگاه استفاده کنید.",
+      "routes": "Additional device or subnet CIDRs",
+      "acceptRoutes": "Accept advertised subnet routes for the listed destinations",
+      "mode": "Private routing requires Rule mode. Global and Direct skip these rules.",
+      "tunHint": "Only traffic captured by Mihomo is routed. Enable TUN for apps and private addresses that bypass the system proxy. If this installs the service, save here again to sign in.",
+      "conflict": "These ranges overlap local interfaces. Check for another VPN or the Tailscale app before continuing.",
+      "override": "Use these routes",
+      "starting": "Configuration saved. Starting Tailscale…",
+      "login": "Sign in to join your private network.",
+      "openLogin": "Sign in with browser",
+      "connected": "Tailscale is connected.",
+      "approval": "Waiting for device approval by the network administrator.",
+      "authorized": "Signed in. Waiting for Tailscale to finish connecting.",
+      "unknown": "Connection unconfirmed. Check the core logs and test a device on your network."
+    },
     "tun": {
       "title": "Tun (کارت شبکه مجازی)",
       "fields": {
@@ -492,11 +553,13 @@
         "strictRoute": "مسیر دقیق",
         "autoDetectInterface": "تشخیص خودکار رابط",
         "dnsHijack": "ربایش DNS",
+        "dnsMode": "حالت DNS",
         "mtu": "واحد حداکثر انتقال",
         "autoRedirect": "Auto Redirect"
       },
       "tooltips": {
         "dnsHijack": "لطفا برای جدا کردن چندین سرور DNS از , استفاده کنید.",
+        "dnsMode": "Auto رفتار قدیمی را حفظ می‌کند؛ hijack در ویندوز نیاز به مسیر دقیق یا در لینوکس نیاز به Auto Redirect دارد",
         "autoRedirect": "پیکربندی خودکار ریدایرکت‌های TCP در nftables/iptables"
       },
       "messages": {
@@ -508,6 +571,7 @@
     "dns": {
       "dialog": {
         "title": "بازنویسی DNS",
+        "profileScope": "وضعیت کلید بازنویسی DNS برای هر پروفایل جداگانه ذخیره می‌شود و فقط بر همان پروفایل اعمال می‌شود.",
         "warning": "اگر با این تنظیمات آشنا نیستید، لطفاً آنها را تغییر ندهید و DNS Overwrite را غیرفعال نگه دارید."
       },
       "protection": {
@@ -654,6 +718,7 @@
         "modeUpdateFailed": "تغییر حالت پروکسی ناموفق بود",
         "restartFailed": "راه‌اندازی مجدد هسته ناموفق بود",
         "startFailed": "راه‌اندازی هسته ناموفق بود",
+        "serviceCoreStopped": "هسته‌ای که سرویس اجرا می‌کرد به‌طور غیرمنتظره متوقف شد",
         "stopFailed": "توقف هسته ناموفق بود"
       },
       "clashService": {
@@ -661,7 +726,8 @@
         "uninstallFailed": "حذف سرویس ناموفق بود",
         "reinstallFailed": "نصب مجدد سرویس ناموفق بود",
         "repairFailed": "تعمیر سرویس ناموفق بود",
-        "sidecarFailed": "ادامه با Sidecar ناموفق بود"
+        "sidecarFailed": "ادامه با Sidecar ناموفق بود",
+        "coreAlreadyRunning": "هسته شروع نمی‌شود: یک فرایند هسته از قبل در حال اجراست. برنامه مرتبط را ببندید یا فرایند باقی‌مانده را متوقف کنید و دوباره تلاش کنید. اگر مشکل ادامه داشت، رایانه را راه‌اندازی مجدد کنید."
       },
       "sysproxy": {
         "privilegeRequired": "تنظیم پراکسی سیستم ممکن نیست: macOS به دلیل نداشتن دسترسی، این تغییر را رد کرد. سرویس Clash Verge را نصب کنید؛ اگر مدیر هستید می‌توانید در گزینه‌های پیشرفتهٔ تنظیمات سیستم ← حریم خصوصی و امنیت، الزام رمز مدیر برای تنظیمات سراسری سیستم را نیز خاموش کنید.",
@@ -679,10 +745,17 @@
         "alreadyLatestVersion": "در حال حاضر از آخرین نسخه هسته استفاده می‌کنید",
         "changeSuccess": "هسته با موفقیت تغییر کرد",
         "changeFailed": "تغییر هسته ناموفق بود",
+        "coreFallback": "Mihomo Alpha دیگر همراه برنامه ارائه نمی‌شود، بنابراین هسته به Mihomo بازگردانده شد. برای دانلود، آن را دوباره در تنظیمات هسته Clash انتخاب کنید.",
         "geoDataUpdated": "GeoData به‌روزرسانی شد"
       },
       "clashService": {
+        "appDataNotOwned": "سرویس از اجرای هسته خودداری کرد، زیرا مالک پوشه داده‌های برنامه روی دیسک، حساب شما نیست (معمولاً وقتی پوشه خانگی روی درایو خارجی باشد). تعمیر سرویس این مشکل را حل نمی‌کند. این دستور را در ترمینال اجرا کنید و سپس برنامه را دوباره اجرا کنید:",
         "installSuccess": "سرویس با موفقیت نصب شد",
+        "permissionFallback": "{{reason}} به حالت Sidecar تغییر یافت؛ TUN به دسترسی مدیر نیاز دارد. طبق راهنما مشکل را برطرف و سرویس را دوباره نصب کنید، یا برنامه را بدون نصب سرویس با دسترسی مدیر اجرا کنید.",
+        "permissionWritableReason": "حساب‌های عادی می‌توانند فایل‌های هسته یا پوشهٔ والد را تغییر دهند، بنابراین سرویس از اجرای هسته با دسترسی بالا خودداری کرد.",
+        "permissionRejectedReason": "سرویس نتوانست ایمن بودن فایل‌ها و پوشه‌های هسته را برای اجرا با دسترسی بالا تأیید کند.",
+        "permissionRepairGuide": "مشاهدهٔ راهنمای رفع مشکل",
+        "sidecarFallback": "سرویس نتوانست هسته را اجرا کند. اجرا در حالت Sidecar ادامه می‌یابد؛ سرویس همچنان در دسترس نیست.",
         "uninstallSuccess": "سرویس با موفقیت حذف نصب شد"
       },
       "updater": {
@@ -700,5 +773,12 @@
       "installing": "در حال نصب سرویس...",
       "uninstalling": "در حال حذف سرویس..."
     }
+  },
+  "search": {
+    "placeholder": "جستجوی تنظیمات",
+    "clear": "پاک کردن جستجو",
+    "back": "بازگشت به نتایج",
+    "results": "نتایج جستجو",
+    "empty": "تنظیماتی یافت نشد"
   }
 }

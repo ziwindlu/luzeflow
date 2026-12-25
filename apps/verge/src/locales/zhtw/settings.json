@@ -113,6 +113,8 @@
           "updateGeoData": "更新 GeoData",
           "tunnels": {
             "title": "流量隧道管理",
+            "forwarding": "連接埠轉發",
+            "description": "將本機 TCP 或 UDP 連接埠轉發至指定的目標位址和連接埠。",
             "localAddr": "本地監聽位址",
             "localPort": "本地監聽連接埠",
             "targetAddr": "目標地址",
@@ -290,6 +292,9 @@
       },
       "messages": {
         "portInUse": "Port {{port}} is already in use",
+        "runningPort": "目前執行中的連接埠：{{port}}",
+        "duplicatePort": "已啟用的監聽連接埠不能重複",
+        "invalidPort": "請輸入 1 至 65535 之間的連接埠號碼",
         "saved": "連結埠設定已儲存",
         "saveFailed": "連結埠設定儲存失敗",
         "automaticFallback": "連結埠 {{oldPort}} 已被佔用，本次執行改用 {{newPort}}。設定未變更，下次啟動會重新嘗試 {{oldPort}}。",
@@ -302,6 +307,11 @@
       "variants": {
         "release": "正式版",
         "alpha": "預覽版"
+      },
+      "download": {
+        "title": "下載內核",
+        "message": "{{name}} 內核未隨應用程式內建，需要下載後才能使用。",
+        "confirm": "下載"
       }
     },
     "liteMode": {
@@ -408,6 +418,7 @@
         "appLogMaxSize": "應用程式日誌最大大小",
         "appLogMaxCount": "應用程式日誌最大數量",
         "autoCloseConnections": "自動關閉連線",
+        "autoSwitchSelectorGroup": "選擇節點時聯動代理組",
         "autoCheckUpdate": "自動檢查更新",
         "enableBuiltinEnhanced": "內建增強功能",
         "proxyLayoutColumns": "代理頁面欄數",
@@ -419,6 +430,7 @@
       },
       "tooltips": {
         "autoCloseConnections": "當代理組選中節點或代理模式變動時，關閉已建立的連線",
+        "autoSwitchSelectorGroup": "規則模式下，在規則流量未經過的代理組中選擇節點時，將首個包含該組的 select 代理組切換到該組",
         "enableBuiltinEnhanced": "配置檔案的相容性處理",
         "autoDelayDetection": "在背景定時偵測目前節點延遲",
         "defaultLatencyTest": "僅用於 HTTP 客戶端請求測試，不會對配置檔案產生影響"
@@ -440,7 +452,6 @@
         "update": "更新"
       },
       "messages": {
-        "breakChangeError": "此版本為重大更新，不支援應用程式內更新，請解除安裝後手動下載安裝",
         "available": "有新版本可用"
       },
       "alerts": {
@@ -482,6 +493,56 @@
         "editPac": "編輯 PAC"
       }
     },
+    "tailscale": {
+      "title": "Tailscale",
+      "description": "連線至私人網路，設定分流及出口節點。",
+      "routing": {
+        "title": "流量怎麼走？",
+        "order": "只有進入 Mihomo 的流量才參與分流。規則模式下，前置規則優先，再按下表由上往下比對，符合一條就停止。",
+        "devices": "Tailscale 裝置 IP\n如 100.90.8.20",
+        "domains": "指定的 MagicDNS 網域",
+        "networks": "手動新增的位址及網段",
+        "other": "其餘流量",
+        "matched": "符合既有分流規則",
+        "original": "沿用原規則\n直連、代理或攔截",
+        "lan": "本機區域網路",
+        "exit": "Tailscale 出口節點",
+        "skip": "此模式會略過訂閱中的分流及攔截規則。",
+        "offline": "Tailscale 無法連線時，分給它的流量不會改走一般節點或直連。",
+        "disabled": "關閉時沿用原規則。按預設值啟用後，只有前往 Tailscale 裝置位址的流量走私人網路，其他流量照舊。"
+      },
+      "exitMode": "出口節點（Exit Node）",
+      "exitOff": "不使用出口節點",
+      "exitFallback": "僅接管未匹配的流量",
+      "exitAll": "接管全部流量",
+      "fallbackHint": "保留現有分流規則，僅將最終 MATCH 匹配的流量交給出口節點。",
+      "allHint": "除了前置規則、私人網路路由及已啟用的區域網路例外，所有進入 Mihomo 的流量都會交給出口節點。訂閱中的分流及攔截規則會被略過。",
+      "exitNode": "出口節點 IP 或 auto:any",
+      "exitHint": "輸入已核准出口節點的 Tailscale IP，或使用 auto:any 自動選擇。",
+      "allowLan": "允許直接存取本機區域網路",
+      "exitFailed": "無法使用指定的出口節點，請檢查節點位址及出口權限。",
+      "exitSelected": "已設定出口節點 {{node}}。私人網路連線成功後，仍需確認該節點能存取網際網路。",
+      "enable": "啟用私人網路",
+      "hostname": "裝置名稱",
+      "server": "控制伺服器（選填）",
+      "keyHint": "首次註冊可輸入一次性金鑰，留空則用瀏覽器登入。同一伺服器及裝置名稱會沿用登入身分，切換帳號請更換裝置名稱。",
+      "defaultRanges": "接管 Tailscale 裝置位址",
+      "suffix": "MagicDNS 網域尾碼（選填）",
+      "dnsDisabled": "Mihomo DNS 未開啟。若無法解析裝置網域名稱，請開啟 Mihomo DNS 或直接使用裝置 IP。",
+      "routes": "額外的裝置或子網路 CIDR",
+      "acceptRoutes": "允許透過已發佈的子網路路由存取指定目標",
+      "mode": "私人網路分流需要規則模式。全域和直連模式會略過這些規則。",
+      "tunHint": "僅處理進入 Mihomo 的流量。若應用程式或私人位址略過系統代理，建議啟用虛擬網卡模式。若因此安裝了服務，請回到這裡重新儲存並登入。",
+      "conflict": "以下網段與本機網路介面重疊。請先檢查是否已執行其他 VPN 或 Tailscale 用戶端。",
+      "override": "仍使用這些路由",
+      "starting": "設定已儲存，正在啟動 Tailscale…",
+      "login": "請登入以加入私人網路。",
+      "openLogin": "使用瀏覽器登入",
+      "connected": "Tailscale 已連線。",
+      "approval": "正在等候網路管理員核准此裝置。",
+      "authorized": "已登入，正在等候 Tailscale 完成連線。",
+      "unknown": "尚未確認連線。請檢查核心記錄，或嘗試存取私人網路中的裝置。"
+    },
     "tun": {
       "title": "虛擬網路介面卡模式",
       "fields": {
@@ -492,11 +553,13 @@
         "strictRoute": "嚴格路由",
         "autoDetectInterface": "自動偵測流量輸出介面",
         "dnsHijack": "DNS 綁架",
+        "dnsMode": "DNS 模式",
         "mtu": "最大傳輸單位",
         "autoRedirect": "自動重導"
       },
       "tooltips": {
         "dnsHijack": "請用半形逗號來區隔多個 DNS 伺服器",
+        "dnsMode": "Auto 保持舊行為；hijack 需 Windows 開啟嚴格路由或 Linux 開啟自動重導",
         "autoRedirect": "自動配置 nftables/iptables 的 TCP 重導"
       },
       "messages": {
@@ -508,6 +571,7 @@
     "dns": {
       "dialog": {
         "title": "DNS 覆寫",
+        "profileScope": "DNS 覆寫開關依訂閱分別儲存，僅對對應訂閱生效。",
         "warning": "如果你不清楚這裡的設定請不要修改，並保持 DNS 覆寫關閉"
       },
       "protection": {
@@ -654,6 +718,7 @@
         "modeUpdateFailed": "切換代理模式失敗",
         "restartFailed": "重啟內核失敗",
         "startFailed": "啟動內核失敗",
+        "serviceCoreStopped": "服務執行的內核意外停止",
         "stopFailed": "停止內核失敗"
       },
       "clashService": {
@@ -661,7 +726,8 @@
         "uninstallFailed": "解除安裝服務失敗",
         "reinstallFailed": "重新安裝服務失敗",
         "repairFailed": "修復服務失敗",
-        "sidecarFailed": "繼續使用 Sidecar 失敗"
+        "sidecarFailed": "繼續使用 Sidecar 失敗",
+        "coreAlreadyRunning": "無法啟動核心：已有核心程序正在執行。請結束相關應用程式或清理殘留程序後重試。若仍無法解決，請重新啟動電腦。"
       },
       "sysproxy": {
         "privilegeRequired": "無法設定系統代理：macOS 以權限不足為由拒絕了這次修改。請安裝 Clash Verge 服務；管理者也可以在系統設定 → 隱私權與安全性的進階選項中，關閉存取系統層級設定需要管理者密碼的要求。",
@@ -679,10 +745,17 @@
         "alreadyLatestVersion": "已經是最新內核版本",
         "changeSuccess": "內核切換成功",
         "changeFailed": "無法切換內核",
+        "coreFallback": "Mihomo Alpha 內核不再隨應用程式內建，已切換回 Mihomo 內核。如需繼續使用，請在 Clash 內核設定中重新選擇並下載。",
         "geoDataUpdated": "已更新 GeoData"
       },
       "clashService": {
+        "appDataNotOwned": "服務拒絕啟動核心：磁碟上應用程式資料目錄的擁有者不是目前帳戶（常見於使用者目錄位於外接磁碟）。修復服務無法解決此問題，請在終端機執行以下命令，然後重新啟動軟體：",
         "installSuccess": "已成功安裝服務",
+        "permissionFallback": "{{reason}} 已切換至一般模式（Sidecar），一般權限下無法使用 TUN。可依文件修復後重新安裝服務；不想或不會修復時，可直接以系統管理員身分執行軟體，無需安裝服務。",
+        "permissionWritableReason": "核心檔案或上層資料夾允許一般帳戶修改，服務為防止核心被替換而拒絕以高權限執行。",
+        "permissionRejectedReason": "服務無法確認核心檔案及所在目錄是否安全，已拒絕以高權限執行。",
+        "permissionRepairGuide": "查看修復方法",
+        "sidecarFallback": "服務無法啟動核心，已降級為 Sidecar 模式執行，服務仍無法使用。",
         "uninstallSuccess": "已成功解除安裝服務"
       },
       "updater": {
@@ -700,5 +773,12 @@
       "installing": "安裝服務中...",
       "uninstalling": "服務解除安裝中..."
     }
+  },
+  "search": {
+    "placeholder": "搜尋設定",
+    "clear": "清除搜尋",
+    "back": "返回結果",
+    "results": "搜尋結果",
+    "empty": "找不到設定"
   }
 }

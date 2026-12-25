@@ -33,7 +33,7 @@ Because backend translations now live in their own directory, you no longer need
 
 ## Tooling for i18n contributors
 
-- `pnpm i18n:format` → `node scripts/cleanup-unused-i18n.mjs --align --apply`. It aligns key ordering, removes unused entries, and keeps all locales in lock-step with English across both JSON and YAML bundles.
+- `pnpm i18n:format` → `node scripts/i18n/cleanup.mjs --align --apply`. It aligns key ordering, removes unused entries, and keeps all locales in lock-step with English across both JSON and YAML bundles.
 - `pnpm i18n:check` performs a dry-run audit of frontend and backend keys. It scans TS/TSX usage plus Rust `t!(...)` calls in `src-tauri/` and `crates/` to spot missing or extra entries.
 - `pnpm i18n:types` regenerates `src/types/generated/i18n-keys.ts` and `src/types/generated/i18n-resources.ts`, ensuring TypeScript catches invalid key usage.
 - For dynamic keys that the analyzer cannot statically detect, add explicit references in code or update the script whitelist to avoid false positives.
@@ -73,4 +73,4 @@ Native UI strings (tray menu, notifications, dialogs) use `rust-i18n` with YAML 
 
 - File an issue for missing context, tooling bugs, or localization gaps so we can track them.
 - PRs that touch UI should include screenshots or GIFs whenever text length may affect layout.
-- Mention the commands you ran (formatting, type generation, tests) in the PR checklist. If you need extra context or review help, request it via a PR comment.
+- Keep routine command results in the working conversation rather than the PR body; report only material localization or layout gaps. If you need extra context or review help, request it via a PR comment.

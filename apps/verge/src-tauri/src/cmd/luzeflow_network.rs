@@ -238,9 +238,6 @@ mod tests {
 
         let dir = std::env::temp_dir().join(format!("verge-gateway-{}", Uuid::new_v4()));
         std::fs::create_dir(&dir)?;
-        let _cleanup = scopeguard::guard(&dir, |path| {
-            let _ = std::fs::remove_dir_all(path);
-        });
         let program = dir.join("daemon");
         let data = dir.join("data");
         std::fs::write(
@@ -268,6 +265,7 @@ touch "$2/recovered"
         assert!(data.join("recovered").is_file());
         session.shutdown().await?;
         assert!(session.token().await.is_err());
+        std::fs::remove_dir_all(dir)?;
         Ok(())
     }
 }

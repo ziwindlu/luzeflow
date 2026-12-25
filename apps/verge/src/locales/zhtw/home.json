@@ -63,6 +63,7 @@
         "settings": "設定"
       },
       "badges": {
+        "notRunning": "核心未執行",
         "adminMode": "管理員模式",
         "serviceMode": "服務模式",
         "sidecarMode": "使用者模式",
@@ -97,6 +98,9 @@
         "directMode": "直連模式",
         "group": "代理組",
         "proxy": "節點",
+        "ruleTarget": "規則入口",
+        "defaultRoute": "預設",
+        "ruleCount": "{{count}} 條規則",
         "noActiveNode": "暫無作用中的代理節點"
       },
       "status": {

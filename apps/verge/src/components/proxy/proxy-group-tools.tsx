@@ -9,7 +9,7 @@ import VisibilityOffRounded from '@mui/icons-material/VisibilityOffRounded'
 import VisibilityRounded from '@mui/icons-material/VisibilityRounded'
 import WifiTetheringOffRounded from '@mui/icons-material/WifiTetheringOffRounded'
 import WifiTetheringRounded from '@mui/icons-material/WifiTetheringRounded'
-import { Box, IconButton, type SxProps, TextField } from '@mui/material'
+import { Box, IconButton, TextField } from '@mui/material'
 import { useDebounceFn } from 'ahooks'
 import { memo, useEffect, useRef } from 'react'
 import { flushSync } from 'react-dom'
@@ -17,6 +17,8 @@ import { useTranslation } from 'react-i18next'
 
 import { useVerge } from '@/hooks/use-verge'
 import delayManager from '@/services/delay'
+import { showNotice } from '@/services/notice-service'
+import { isValidUrl } from '@/utils/network'
 
 import { BaseSearchBox, type SearchState } from '../base'
 
@@ -24,19 +26,17 @@ import type { ProxySortType } from './use-filter-sort'
 import type { HeadState } from './use-head-state'
 
 interface Props {
-  sx?: SxProps
   side?: 'left' | 'right'
   url?: string
   groupName: string
   headState: HeadState
-  onLocation: () => void
-  onCheckDelay: () => void
-  onHeadState: (val: Partial<HeadState>) => void
+  onLocation: (groupName: string) => void
+  onCheckDelay: (groupName: string) => void
+  onHeadState: (groupName: string, val: Partial<HeadState>) => void
 }
 
 export const ProxyGroupTools = memo(function ProxyGroupTools(props: Props) {
   const {
-    sx,
     side = 'right',
     url,
     groupName,
@@ -70,11 +70,9 @@ export const ProxyGroupTools = memo(function ProxyGroupTools(props: Props) {
     delayManager.setUrl(groupName, testUrl?.trim() || url || defaultLatencyUrl)
   }, [groupName, testUrl, defaultLatencyUrl, url])
 
-  // 过滤输入是高频操作，且每次都会触发整组代理的重新过滤/排序与虚拟列表重渲染，
-  // 因此对写入 headState 的动作做防抖，避免每输入一个字符就过滤一次。
   const { run: applyFilter, flush: flushFilter } = useDebounceFn(
     (state: SearchState) => {
-      onHeadState({
+      onHeadState(groupName, {
         filterText: state.text,
         filterMatchCase: state.matchCase,
         filterMatchWholeWord: state.matchWholeWord,
@@ -84,7 +82,6 @@ export const ProxyGroupTools = memo(function ProxyGroupTools(props: Props) {
     { wait: 600 },
   )
 
-  // 关闭过滤框或卸载时立即应用最后一次输入，避免丢失未生效的过滤条件。
   useEffect(() => {
     if (textState !== 'filter') flushFilter()
   }, [textState, flushFilter])
@@ -123,7 +120,7 @@ export const ProxyGroupTools = memo(function ProxyGroupTools(props: Props) {
             e.preventDefault()
             e.stopPropagation()
           }}
-          onChange={(e) => onHeadState({ testUrl: e.target.value })}
+          onChange={(e) => onHeadState(groupName, { testUrl: e.target.value })}
           sx={{ flex: '1 1 auto', input: { py: 0.65, px: 1 } }}
         />
       )}
@@ -140,7 +137,6 @@ export const ProxyGroupTools = memo(function ProxyGroupTools(props: Props) {
         height: 36,
         flex: 1,
         ml: side === 'left' ? 0 : 2,
-        ...sx,
       }}
     >
       {side === 'right' && textInput}
@@ -153,8 +149,8 @@ export const ProxyGroupTools = memo(function ProxyGroupTools(props: Props) {
           e.stopPropagation()
           if (!headState.open)
             // eslint-disable-next-line @eslint-react/dom-no-flush-sync
-            flushSync(() => onHeadState({ open: true }))
-          onLocation()
+            flushSync(() => onHeadState(groupName, { open: true }))
+          onLocation(groupName)
         }}
       >
         <MyLocationRounded fontSize="inherit" />
@@ -169,12 +165,15 @@ export const ProxyGroupTools = memo(function ProxyGroupTools(props: Props) {
           e.stopPropagation()
           if (!headState.open)
             // eslint-disable-next-line @eslint-react/dom-no-flush-sync
-            flushSync(() => onHeadState({ open: true }))
-          // Remind the user that it is custom test url
+            flushSync(() => onHeadState(groupName, { open: true }))
           if (testUrl?.trim() && textState !== 'filter') {
-            onHeadState({ textState: 'url' })
+            onHeadState(groupName, { textState: 'url' })
           }
-          onCheckDelay()
+          if (testUrl?.trim() && !isValidUrl(testUrl)) {
+            showNotice.warning('proxies.feedback.warnings.invalidTestUrl')
+            return
+          }
+          onCheckDelay(groupName)
         }}
       >
         <NetworkCheckRounded fontSize="inherit" />
@@ -195,8 +194,8 @@ export const ProxyGroupTools = memo(function ProxyGroupTools(props: Props) {
           e.stopPropagation()
           if (!headState.open)
             // eslint-disable-next-line @eslint-react/dom-no-flush-sync
-            flushSync(() => onHeadState({ open: true }))
-          onHeadState({
+            flushSync(() => onHeadState(groupName, { open: true }))
+          onHeadState(groupName, {
             sortType: ((sortType + 1) % 3) as ProxySortType,
           })
         }}
@@ -213,16 +212,16 @@ export const ProxyGroupTools = memo(function ProxyGroupTools(props: Props) {
         onClick={(e) => {
           e.preventDefault()
           e.stopPropagation()
-          onHeadState({
+          onHeadState(groupName, {
             textState: textState === 'url' ? null : 'url',
           })
           setTimeout(() => inputRef.current?.focus())
         }}
       >
         {textState === 'url' ? (
-          <WifiTetheringRounded fontSize="inherit" />
-        ) : (
           <WifiTetheringOffRounded fontSize="inherit" />
+        ) : (
+          <WifiTetheringRounded fontSize="inherit" />
         )}
       </IconButton>
 
@@ -239,8 +238,8 @@ export const ProxyGroupTools = memo(function ProxyGroupTools(props: Props) {
           e.stopPropagation()
           if (!headState.open)
             // eslint-disable-next-line @eslint-react/dom-no-flush-sync
-            flushSync(() => onHeadState({ open: true }))
-          onHeadState({ showType: !showType })
+            flushSync(() => onHeadState(groupName, { open: true }))
+          onHeadState(groupName, { showType: !showType })
         }}
       >
         {showType ? (
@@ -259,8 +258,10 @@ export const ProxyGroupTools = memo(function ProxyGroupTools(props: Props) {
           e.stopPropagation()
           if (!headState.open && textState !== 'filter')
             // eslint-disable-next-line @eslint-react/dom-no-flush-sync
-            flushSync(() => onHeadState({ open: true }))
-          onHeadState({ textState: textState === 'filter' ? null : 'filter' })
+            flushSync(() => onHeadState(groupName, { open: true }))
+          onHeadState(groupName, {
+            textState: textState === 'filter' ? null : 'filter',
+          })
           setTimeout(() => inputRef.current?.focus())
         }}
       >

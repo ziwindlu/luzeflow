@@ -26,22 +26,22 @@ import { useNavigate } from 'react-router'
 
 import { useAppRefreshers } from '@/providers/app-data-context'
 import { updateProfile } from '@/services/cmds'
+import { mutate } from '@/services/mutate'
 import { showNotice } from '@/services/notice-service'
+import { isValidUrl } from '@/utils/network'
 import { openExternalUrl } from '@/utils/open-external-url'
 import parseTraffic from '@/utils/parse-traffic'
 
 import { EnhancedCard } from './enhanced-card'
 
-// 定义旋转动画
 const round = keyframes`
   from { transform: rotate(0deg); }
   to { transform: rotate(360deg); }
 `
 
-// 辅助函数解析URL和过期时间
 const parseUrl = (url?: string) => {
   if (!url) return '-'
-  if (url.startsWith('http')) return new URL(url).host
+  if (isValidUrl(url)) return new URL(url).host
   return 'local'
 }
 
@@ -54,33 +54,13 @@ const openProfileHome = (url: string) => {
   void openExternalUrl(url).catch(showNotice.error)
 }
 
-// 使用类型定义，而不是导入
-interface ProfileExtra {
-  upload: number
-  download: number
-  total: number
-  expire: number
-}
-
-interface ProfileItem {
-  uid: string
-  type?: 'local' | 'remote' | 'merge' | 'script'
-  name?: string
-  desc?: string
-  file?: string
-  url?: string
-  updated?: number
-  extra?: ProfileExtra
-  home?: string
-  option?: any
-}
+type ProfileItem = IProfileItem
 
 interface HomeProfileCardProps {
   current: ProfileItem | null | undefined
   onProfileUpdated?: () => void
 }
 
-// 提取独立组件减少主组件复杂度
 const ProfileDetails = ({
   current,
   onUpdateProfile,
@@ -249,7 +229,6 @@ const ProfileDetails = ({
   )
 }
 
-// 提取空配置组件
 const EmptyProfile = ({ onClick }: { onClick: () => void }) => {
   const { t } = useTranslation()
 
@@ -288,7 +267,6 @@ export const HomeProfileCard = ({
   const navigate = useNavigate()
   const { refreshAll } = useAppRefreshers()
 
-  // 更新当前订阅
   const [updating, setUpdating] = useState(false)
 
   const onUpdateProfile = useLockFn(async () => {
@@ -296,11 +274,13 @@ export const HomeProfileCard = ({
 
     setUpdating(true)
     try {
-      await updateProfile(current.uid, current.option)
+      await mutate(() => updateProfile(current.uid!), {
+        id: `update-profile:${current.uid}`,
+        errorNotice: false,
+      })
       onProfileUpdated?.()
 
-      // 刷新首页数据
-      refreshAll()
+      refreshAll().catch(console.error)
     } catch (err) {
       showNotice.error(err, 3000)
     } finally {
@@ -308,12 +288,10 @@ export const HomeProfileCard = ({
     }
   })
 
-  // 导航到订阅页面
   const goToProfiles = useCallback(() => {
-    navigate('/profile')
+    Promise.resolve(navigate('/profile')).catch(console.error)
   }, [navigate])
 
-  // 卡片标题
   const cardTitle = useMemo(() => {
     if (!current) return t('profiles.page.title')
 
@@ -340,7 +318,7 @@ export const HomeProfileCard = ({
             flex: 1,
           },
         }}
-        title={current.name}
+        title={current.name!}
       >
         <span>{current.name}</span>
         <LaunchOutlined
@@ -356,7 +334,6 @@ export const HomeProfileCard = ({
     )
   }, [current, t])
 
-  // 卡片操作按钮
   const cardAction = useMemo(() => {
     if (!current) return null
 

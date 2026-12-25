@@ -1,21 +1,21 @@
 use anyhow::Result;
-use scopeguard::defer;
 use serde::Serialize;
-use smartstring::alias::String;
 use std::{
     fmt,
     hash::{DefaultHasher, Hash as _, Hasher as _},
+    mem::DropGuard,
     sync::LazyLock,
     sync::atomic::{AtomicBool, Ordering},
 };
-use tauri_plugin_shell::ShellExt as _;
 use tokio::fs;
+use tristr::alias::String;
 
 use crate::config::Config;
 use crate::core::handle;
 use crate::singleton;
 use crate::utils::{dirs, help};
 use clash_verge_logging::{Type, logging};
+use clash_verge_profile_script::MainDeclaration;
 
 const SYNTAX_CHECK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
@@ -26,16 +26,14 @@ async fn validation_fingerprint(yaml: &str) -> u64 {
     let mut hasher = DefaultHasher::new();
     yaml.hash(&mut hasher);
     core.as_str().hash(&mut hasher);
-    let binary = std::env::current_exe()
-        .into_iter()
-        .map(|exe| exe.with_file_name(format!("{}{}", core.as_str(), std::env::consts::EXE_SUFFIX)));
+    let binary = dirs::clash_core_path(core.as_str());
     // The test run reads geo databases from the app dir; a geo update must revalidate.
     let geo = dirs::app_home_dir().into_iter().flat_map(|dir| {
-        super::runtime_bundle::GEO_ASSETS
+        clash_verge_runtime_bundle::GEO_ASSETS
             .iter()
             .map(move |asset| dir.join(asset))
     });
-    for path in binary.chain(geo) {
+    for path in binary.into_iter().chain(geo) {
         match std::fs::metadata(&path) {
             Ok(meta) => {
                 meta.len().hash(&mut hasher);
@@ -51,7 +49,7 @@ pub struct CoreConfigValidator {
     is_processing: AtomicBool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub enum ValidationErrorKind {
     FileMissing,
@@ -94,7 +92,7 @@ impl ValidationErrorKind {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub enum ValidationSkipReason {
     Exiting,
@@ -110,7 +108,7 @@ impl fmt::Display for ValidationSkipReason {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
 #[serde(tag = "status", rename_all = "camelCase")]
 pub enum ValidationOutcome {
     Valid,
@@ -226,7 +224,7 @@ impl CoreConfigValidator {
             Ok(content) => content,
             Err(err) => {
                 let error_msg: String = format!("Failed to read file: {err}").into();
-                logging!(error, Type::Validate, "无法读取文件: {}", error_msg);
+                logging!(error, Type::Validate, "Failed to read file {config_path}: {err}");
                 return Ok(ValidationOutcome::invalid_from_message(error_msg));
             }
         };
@@ -238,7 +236,7 @@ impl CoreConfigValidator {
             }
             Err(err) => {
                 let error_msg: String = format!("YAML syntax error: {err}").into();
-                logging!(error, Type::Validate, "YAML语法错误: {}", error_msg);
+                logging!(error, Type::Validate, "YAML syntax error in {config_path}: {err}");
                 Ok(ValidationOutcome::invalid_from_message(error_msg))
             }
         }
@@ -249,28 +247,14 @@ impl CoreConfigValidator {
             Ok(content) => content,
             Err(err) => {
                 let error_msg: String = format!("Failed to read script file: {err}").into();
-                logging!(warn, Type::Validate, "脚本语法错误: {}", err);
+                logging!(warn, Type::Validate, "Failed to read script file {path}: {err}");
                 return Ok(ValidationOutcome::invalid_from_message(error_msg));
             }
         };
 
         logging!(debug, Type::Validate, "验证脚本文件: {}", path);
-        let has_main =
-            content.contains("function main") || content.contains("const main") || content.contains("let main");
-
-        // Boa parsing is pure CPU; keep it off the async worker, with a timeout.
-        let syntax = crate::process::AsyncHandler::spawn_blocking(move || {
-            use boa_engine::{Context, Source};
-
-            let mut context = Context::default();
-            let _ = context.eval(Source::from_bytes(
-                "var console = Object.freeze({log(...data){},info(...data){},error(...data){},debug(...data){}});",
-            ));
-            context
-                .eval(Source::from_bytes(&content))
-                .map(|_| ())
-                .map_err(|err| err.to_string())
-        });
+        let syntax =
+            crate::process::AsyncHandler::spawn_blocking(move || clash_verge_profile_script::validate(&content));
         let result = match tokio::time::timeout(SYNTAX_CHECK_TIMEOUT, syntax).await {
             Ok(Ok(evaluated)) => evaluated,
             Ok(Err(join_err)) => Err(format!("syntax check task failed: {join_err}")),
@@ -278,10 +262,10 @@ impl CoreConfigValidator {
         };
 
         match result {
-            Ok(()) => {
+            Ok(main) => {
                 logging!(debug, Type::Validate, "脚本语法验证通过: {}", path);
 
-                if !has_main {
+                if main == MainDeclaration::Missing {
                     let error_msg = "Script must contain a main function";
                     logging!(warn, Type::Validate, "脚本缺少main函数: {}", path);
                     return Ok(ValidationOutcome::invalid_from_message(error_msg));
@@ -291,7 +275,7 @@ impl CoreConfigValidator {
             }
             Err(err) => {
                 let error_msg: String = format!("Script syntax error: {err}").into();
-                logging!(warn, Type::Validate, "脚本语法错误: {}", err);
+                logging!(warn, Type::Validate, "Script syntax error in {path}: {err}");
                 Ok(ValidationOutcome::invalid_from_message(error_msg))
             }
         }
@@ -318,6 +302,7 @@ impl CoreConfigValidator {
             return Self::validate_file_syntax_outcome(config_path).await;
         }
 
+        crate::core::service::sync_runtime_geo_by_service().await;
         let is_script = match Self::is_script_file(config_path).await {
             Ok(result) => result,
             Err(err) => {
@@ -353,12 +338,11 @@ impl CoreConfigValidator {
         let clash_core = Config::verge().await.latest_arc().get_valid_clash_core();
         logging!(info, Type::Validate, "使用内核: {}", clash_core);
 
-        let app_handle = handle::Handle::app_handle();
         let app_dir = dirs::app_home_dir()?;
         let app_dir_str = dirs::path_to_str(&app_dir)?;
         logging!(info, Type::Validate, "验证目录: {}", app_dir_str);
 
-        let command = app_handle.shell().sidecar(clash_core.as_str()).map_err(|error| {
+        let command = crate::core::manager::core_command(clash_core.as_str()).map_err(|error| {
             anyhow::anyhow!("failed to build validation command for core {clash_core:?}: {error:#}")
         })?;
         let command = command.args(["-t", "-d", app_dir_str, "-f", config_path]);
@@ -408,17 +392,17 @@ impl CoreConfigValidator {
         }
     }
 
-    /// Skips the subprocess when these bytes were already accepted by the same core build.
     pub async fn validate_config_outcome_with(&self, yaml: &str) -> Result<ValidationOutcome> {
         if !self.try_start() {
             logging!(info, Type::Validate, "验证已在进行中，跳过新的验证请求");
             return Ok(ValidationOutcome::Busy);
         }
-        defer! {
+        let _validation = DropGuard::new((), |()| {
             self.finish();
-        }
+        });
         logging!(info, Type::Validate, "生成临时配置文件用于验证");
 
+        crate::core::service::sync_runtime_geo_by_service().await;
         let fingerprint = validation_fingerprint(yaml).await;
         if *LAST_VALIDATED.lock() == Some(fingerprint) {
             logging!(info, Type::Validate, "配置与上次通过验证的字节一致，跳过内核检查");
@@ -426,7 +410,7 @@ impl CoreConfigValidator {
         }
 
         let check_path = dirs::app_home_dir()?.join(crate::constants::files::CHECK_CONFIG);
-        help::save_yaml_str(&check_path, yaml).await?;
+        help::save_yaml_str(&check_path, yaml, None).await?;
         let outcome = Self::validate_config_internal_outcome(dirs::path_to_str(&check_path)?).await?;
         if outcome.is_valid() {
             *LAST_VALIDATED.lock() = Some(fingerprint);
@@ -440,8 +424,7 @@ fn has_ext<P: AsRef<std::path::Path>>(path: P, ext: &str) -> bool {
     path.as_ref()
         .extension()
         .and_then(|s| s.to_str())
-        .map(|s| s.eq_ignore_ascii_case(ext))
-        .unwrap_or(false)
+        .is_some_and(|s| s.eq_ignore_ascii_case(ext))
 }
 
 fn contains_any_keyword<'a>(buf: &'a [u8], keywords: &'a [&str]) -> bool {

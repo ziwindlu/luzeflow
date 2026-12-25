@@ -3,10 +3,14 @@ import {
   ArrowUpwardRounded,
   CloudDownloadRounded,
   CloudUploadRounded,
+  ErrorOutlineRounded,
   LinkRounded,
   MemoryRounded,
 } from '@mui/icons-material'
 import {
+  Alert,
+  Box,
+  Button,
   Grid,
   PaletteColor,
   Paper,
@@ -15,9 +19,9 @@ import {
   useTheme,
 } from '@mui/material'
 import { ReactNode, memo, useMemo, useRef } from 'react'
+import { ErrorBoundary, FallbackProps } from 'react-error-boundary'
 import { useTranslation } from 'react-i18next'
 
-import { TrafficErrorBoundary } from '@/components/shared/traffic-error-boundary'
 import { useConnectionSummaryData } from '@/hooks/use-connection-data'
 import { useMemoryData } from '@/hooks/use-memory-data'
 import { useTrafficData } from '@/hooks/use-traffic-data'
@@ -39,12 +43,10 @@ interface StatCardProps {
   onClick?: () => void
 }
 
-// 统计卡片组件 - 使用memo优化
 const CompactStatCard = memo(
   ({ icon, title, value, unit, color, onClick }: StatCardProps) => {
     const theme = useTheme()
 
-    // 获取调色板颜色 - 使用useMemo避免重复计算
     const colorValue = useMemo(() => {
       const palette = theme.palette
       if (
@@ -79,7 +81,6 @@ const CompactStatCard = memo(
         }}
         onClick={onClick}
       >
-        {/* 图标容器 */}
         <Grid
           component="div"
           sx={{
@@ -98,7 +99,6 @@ const CompactStatCard = memo(
           {icon}
         </Grid>
 
-        {/* 文本内容 */}
         <Grid component="div" sx={{ flexGrow: 1, minWidth: 0 }}>
           <Typography variant="caption" color="text.secondary" noWrap>
             {title}
@@ -124,8 +124,58 @@ const CompactStatCard = memo(
   },
 )
 
-// 添加显示名称
 CompactStatCard.displayName = 'CompactStatCard'
+
+const uploadSpeedIcon = <ArrowUpwardRounded fontSize="small" />
+const downloadSpeedIcon = <ArrowDownwardRounded fontSize="small" />
+const activeConnectionsIcon = <LinkRounded fontSize="small" />
+const uploadedIcon = <CloudUploadRounded fontSize="small" />
+const downloadedIcon = <CloudDownloadRounded fontSize="small" />
+const memoryUsageIcon = <MemoryRounded fontSize="small" />
+
+const fallbackSx = {
+  p: 2,
+  minHeight: 200,
+  display: 'flex',
+  flexDirection: 'column',
+  alignItems: 'center',
+  justifyContent: 'center',
+  border: '1px dashed',
+  borderColor: 'error.main',
+  borderRadius: 2,
+  bgcolor: 'error.light',
+}
+
+const reloadPage = () => window.location.reload()
+
+const TrafficFallback = ({ error, resetErrorBoundary }: FallbackProps) => {
+  const { t } = useTranslation()
+
+  return (
+    <Box sx={fallbackSx}>
+      <ErrorOutlineRounded color="error" sx={{ fontSize: 48, mb: 2 }} />
+      <Typography variant="h6" gutterBottom>
+        {t('shared.feedback.errors.trafficStats')}
+      </Typography>
+      <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
+        {t('shared.feedback.errors.trafficStatsDescription')}
+      </Typography>
+      <Alert severity="error" sx={{ mb: 2, maxWidth: 400 }}>
+        {error instanceof Error
+          ? error.message
+          : t('shared.feedback.errors.unknown')}
+      </Alert>
+      <Box sx={{ display: 'flex', gap: 1 }}>
+        <Button variant="contained" size="small" onClick={resetErrorBoundary}>
+          {t('shared.actions.retry')}
+        </Button>
+        <Button variant="outlined" size="small" onClick={reloadPage}>
+          {t('shared.actions.refreshPage')}
+        </Button>
+      </Box>
+    </Box>
+  )
+}
 
 export const EnhancedTrafficStats = () => {
   const { t } = useTranslation()
@@ -134,7 +184,6 @@ export const EnhancedTrafficStats = () => {
   const trafficRef = useRef<EnhancedCanvasTrafficGraphRef>(null)
   const pageVisible = useVisibility()
 
-  // 是否显示流量图表
   const trafficGraph = verge?.traffic_graph ?? true
   const displayMemory = verge?.enable_memory_usage ?? true
 
@@ -150,9 +199,6 @@ export const EnhancedTrafficStats = () => {
     response: { data: connectionSummary },
   } = useConnectionSummaryData({ enabled: pageVisible })
 
-  // Canvas组件现在直接从全局Hook获取数据，无需手动添加数据点
-
-  // 使用useMemo计算解析后的流量数据
   const parsedData = useMemo(() => {
     const [up, upUnit] = parseTraffic(traffic?.up || 0)
     const [down, downUnit] = parseTraffic(traffic?.down || 0)
@@ -177,7 +223,6 @@ export const EnhancedTrafficStats = () => {
     }
   }, [traffic, memory, connectionSummary])
 
-  // 渲染流量图表 - 使用useMemo缓存渲染结果
   const trafficGraphComponent = useMemo(() => {
     if (!trafficGraph || !pageVisible) return null
 
@@ -200,39 +245,38 @@ export const EnhancedTrafficStats = () => {
     )
   }, [trafficGraph, pageVisible, theme.palette.divider])
 
-  // 使用useMemo计算统计卡片配置
   const statCards = useMemo(() => {
     const cards: StatCardProps[] = [
       {
-        icon: <ArrowUpwardRounded fontSize="small" />,
+        icon: uploadSpeedIcon,
         title: t('home.components.traffic.metrics.uploadSpeed'),
         value: parsedData.up,
         unit: `${parsedData.upUnit}/s`,
         color: 'secondary' as const,
       },
       {
-        icon: <ArrowDownwardRounded fontSize="small" />,
+        icon: downloadSpeedIcon,
         title: t('home.components.traffic.metrics.downloadSpeed'),
         value: parsedData.down,
         unit: `${parsedData.downUnit}/s`,
         color: 'primary' as const,
       },
       {
-        icon: <LinkRounded fontSize="small" />,
+        icon: activeConnectionsIcon,
         title: t('home.components.traffic.metrics.activeConnections'),
         value: parsedData.connectionsCount,
         unit: '',
         color: 'success' as const,
       },
       {
-        icon: <CloudUploadRounded fontSize="small" />,
+        icon: uploadedIcon,
         title: t('shared.labels.uploaded'),
         value: parsedData.uploadTotal,
         unit: parsedData.uploadTotalUnit,
         color: 'secondary' as const,
       },
       {
-        icon: <CloudDownloadRounded fontSize="small" />,
+        icon: downloadedIcon,
         title: t('shared.labels.downloaded'),
         value: parsedData.downloadTotal,
         unit: parsedData.downloadTotalUnit,
@@ -242,7 +286,7 @@ export const EnhancedTrafficStats = () => {
 
     if (displayMemory) {
       cards.push({
-        icon: <MemoryRounded fontSize="small" />,
+        icon: memoryUsageIcon,
         title: t('home.components.traffic.metrics.memoryUsage'),
         value: parsedData.inuse,
         unit: parsedData.inuseUnit,
@@ -254,25 +298,20 @@ export const EnhancedTrafficStats = () => {
   }, [t, parsedData, displayMemory])
 
   return (
-    <TrafficErrorBoundary
-      onError={(error, errorInfo) => {
-        console.error('[EnhancedTrafficStats] 组件错误:', error, errorInfo)
-      }}
+    <ErrorBoundary
+      FallbackComponent={TrafficFallback}
+      onError={(error, errorInfo) =>
+        console.error('[EnhancedTrafficStats]', error, errorInfo)
+      }
     >
       <Grid container spacing={1} columns={{ xs: 8, sm: 8, md: 12 }}>
-        {trafficGraph && (
-          <Grid size={12}>
-            {/* 流量图表区域 */}
-            {trafficGraphComponent}
-          </Grid>
-        )}
-        {/* 统计卡片区域 */}
+        {trafficGraph && <Grid size={12}>{trafficGraphComponent}</Grid>}
         {statCards.map((card) => (
           <Grid key={card.title} size={4}>
             <CompactStatCard {...card} />
           </Grid>
         ))}
       </Grid>
-    </TrafficErrorBoundary>
+    </ErrorBoundary>
   )
 }

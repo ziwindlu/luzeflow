@@ -14,16 +14,25 @@ import { convertFileSrc } from '@tauri-apps/api/core'
 import { join } from '@tauri-apps/api/path'
 import { open as openDialog } from '@tauri-apps/plugin-dialog'
 import { exists } from '@tauri-apps/plugin-fs'
-import { forwardRef, useEffect, useImperativeHandle, useState } from 'react'
+import { forwardRef, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { BaseDialog, DialogRef, Switch, TooltipIcon } from '@/components/base'
+import {
+  BaseDialog,
+  DialogRef,
+  Switch,
+  TooltipIcon,
+  switchChangeValue,
+} from '@/components/base'
 import { DEFAULT_HOVER_DELAY } from '@/components/proxy/proxy-group-navigator'
 import { useVerge } from '@/hooks/use-verge'
 import { useWindowDecorations } from '@/hooks/use-window'
 import { copyIconFile, getAppDir } from '@/services/cmds'
+import { mutate } from '@/services/mutate'
 import { showNotice } from '@/services/notice-service'
 import getSystem from '@/utils/get-system'
+
+import { useSettingDialog } from '../settings-search-context'
 
 import { GuardState } from './guard-state'
 
@@ -59,9 +68,13 @@ export const LayoutViewer = forwardRef<DialogRef>((_, ref) => {
 
   const { decorated, toggleDecorations } = useWindowDecorations()
 
+  const iconsLoadedRef = useRef(false)
+
   useEffect(() => {
-    initIconPath()
-  }, [])
+    if (!open || iconsLoadedRef.current) return
+    iconsLoadedRef.current = true
+    initIconPath().catch(showNotice.error)
+  }, [open])
 
   async function initIconPath() {
     const appDir = await getAppDir()
@@ -96,17 +109,16 @@ export const LayoutViewer = forwardRef<DialogRef>((_, ref) => {
     }
   }
 
-  useImperativeHandle(ref, () => ({
+  useSettingDialog(ref, 'layout-viewer', open, () => ({
     open: () => setOpen(true),
     close: () => setOpen(false),
   }))
 
-  const onSwitchFormat = (_e: any, value: boolean) => value
   const onError = (err: any) => {
     showNotice.error(err)
   }
   const onChangeData = (patch: Partial<IVergeConfig>) => {
-    mutateVerge({ ...verge, ...patch }, false)
+    mutateVerge((prev) => ({ ...prev, ...patch }))
   }
 
   return (
@@ -119,8 +131,9 @@ export const LayoutViewer = forwardRef<DialogRef>((_, ref) => {
       onClose={() => setOpen(false)}
       onCancel={() => setOpen(false)}
     >
+      <span data-settings-dialog="layout-viewer" />
       <List>
-        <Item>
+        <Item data-setting-target="settings.components.verge.layout.fields.preferSystemTitlebar">
           <ListItemText
             primary={t(
               'settings.components.verge.layout.fields.preferSystemTitlebar',
@@ -130,7 +143,7 @@ export const LayoutViewer = forwardRef<DialogRef>((_, ref) => {
             value={decorated}
             valueProps="checked"
             onCatch={onError}
-            onFormat={onSwitchFormat}
+            onFormat={switchChangeValue}
             onChange={async () => {
               await toggleDecorations()
             }}
@@ -139,7 +152,7 @@ export const LayoutViewer = forwardRef<DialogRef>((_, ref) => {
           </GuardState>
         </Item>
 
-        <Item>
+        <Item data-setting-target="settings.components.verge.layout.fields.trafficGraph">
           <ListItemText
             primary={t('settings.components.verge.layout.fields.trafficGraph')}
           />
@@ -147,7 +160,7 @@ export const LayoutViewer = forwardRef<DialogRef>((_, ref) => {
             value={verge?.traffic_graph ?? true}
             valueProps="checked"
             onCatch={onError}
-            onFormat={onSwitchFormat}
+            onFormat={switchChangeValue}
             onChange={(e) => onChangeData({ traffic_graph: e })}
             onGuard={(e) => patchVerge({ traffic_graph: e })}
           >
@@ -155,7 +168,7 @@ export const LayoutViewer = forwardRef<DialogRef>((_, ref) => {
           </GuardState>
         </Item>
 
-        <Item>
+        <Item data-setting-target="settings.components.verge.layout.fields.memoryUsage">
           <ListItemText
             primary={t('settings.components.verge.layout.fields.memoryUsage')}
           />
@@ -163,7 +176,7 @@ export const LayoutViewer = forwardRef<DialogRef>((_, ref) => {
             value={verge?.enable_memory_usage ?? true}
             valueProps="checked"
             onCatch={onError}
-            onFormat={onSwitchFormat}
+            onFormat={switchChangeValue}
             onChange={(e) => onChangeData({ enable_memory_usage: e })}
             onGuard={(e) => patchVerge({ enable_memory_usage: e })}
           >
@@ -171,7 +184,7 @@ export const LayoutViewer = forwardRef<DialogRef>((_, ref) => {
           </GuardState>
         </Item>
 
-        <Item>
+        <Item data-setting-target="settings.components.verge.layout.fields.proxyGroupIcon">
           <ListItemText
             primary={t(
               'settings.components.verge.layout.fields.proxyGroupIcon',
@@ -181,7 +194,7 @@ export const LayoutViewer = forwardRef<DialogRef>((_, ref) => {
             value={verge?.enable_group_icon ?? true}
             valueProps="checked"
             onCatch={onError}
-            onFormat={onSwitchFormat}
+            onFormat={switchChangeValue}
             onChange={(e) => onChangeData({ enable_group_icon: e })}
             onGuard={(e) => patchVerge({ enable_group_icon: e })}
           >
@@ -189,7 +202,7 @@ export const LayoutViewer = forwardRef<DialogRef>((_, ref) => {
           </GuardState>
         </Item>
 
-        <Item>
+        <Item data-setting-target="settings.components.verge.layout.fields.pauseRenderTrafficStatsOnBlur">
           <ListItemText
             primary={t(
               'settings.components.verge.layout.fields.pauseRenderTrafficStatsOnBlur',
@@ -199,7 +212,7 @@ export const LayoutViewer = forwardRef<DialogRef>((_, ref) => {
             value={verge?.pause_render_traffic_stats_on_blur ?? true}
             valueProps="checked"
             onCatch={onError}
-            onFormat={onSwitchFormat}
+            onFormat={switchChangeValue}
             onChange={(e) =>
               onChangeData({ pause_render_traffic_stats_on_blur: e })
             }
@@ -211,7 +224,7 @@ export const LayoutViewer = forwardRef<DialogRef>((_, ref) => {
           </GuardState>
         </Item>
 
-        <Item>
+        <Item data-setting-target="settings.components.verge.layout.fields.toastPosition">
           <ListItemText
             primary={t('settings.components.verge.layout.fields.toastPosition')}
           />
@@ -247,7 +260,7 @@ export const LayoutViewer = forwardRef<DialogRef>((_, ref) => {
           </GuardState>
         </Item>
 
-        <Item>
+        <Item data-setting-target="settings.components.verge.layout.fields.hoverNavigator">
           <ListItemText
             primary={
               <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
@@ -267,7 +280,7 @@ export const LayoutViewer = forwardRef<DialogRef>((_, ref) => {
             value={verge?.enable_hover_jump_navigator ?? true}
             valueProps="checked"
             onCatch={onError}
-            onFormat={onSwitchFormat}
+            onFormat={switchChangeValue}
             onChange={(e) => onChangeData({ enable_hover_jump_navigator: e })}
             onGuard={(e) => patchVerge({ enable_hover_jump_navigator: e })}
           >
@@ -275,7 +288,7 @@ export const LayoutViewer = forwardRef<DialogRef>((_, ref) => {
           </GuardState>
         </Item>
 
-        <Item>
+        <Item data-setting-target="settings.components.verge.layout.fields.hoverNavigatorDelay">
           <ListItemText
             primary={
               <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
@@ -334,7 +347,7 @@ export const LayoutViewer = forwardRef<DialogRef>((_, ref) => {
           </GuardState>
         </Item>
 
-        <Item>
+        <Item data-setting-target="settings.components.verge.layout.fields.navIcon">
           <ListItemText
             primary={t('settings.components.verge.layout.fields.navIcon')}
           />
@@ -359,7 +372,7 @@ export const LayoutViewer = forwardRef<DialogRef>((_, ref) => {
           </GuardState>
         </Item>
 
-        <Item>
+        <Item data-setting-target="settings.components.verge.layout.fields.collapseNavBar">
           <ListItemText
             primary={t(
               'settings.components.verge.layout.fields.collapseNavBar',
@@ -369,7 +382,7 @@ export const LayoutViewer = forwardRef<DialogRef>((_, ref) => {
             value={verge?.collapse_navbar ?? false}
             valueProps="checked"
             onCatch={onError}
-            onFormat={onSwitchFormat}
+            onFormat={switchChangeValue}
             onChange={(e) => onChangeData({ collapse_navbar: e })}
             onGuard={(e) => patchVerge({ collapse_navbar: e })}
           >
@@ -378,7 +391,7 @@ export const LayoutViewer = forwardRef<DialogRef>((_, ref) => {
         </Item>
 
         {OS === 'macos' && (
-          <Item>
+          <Item data-setting-target="settings.components.verge.layout.fields.trayIcon">
             <ListItemText
               primary={t('settings.components.verge.layout.fields.trayIcon')}
             />
@@ -406,7 +419,7 @@ export const LayoutViewer = forwardRef<DialogRef>((_, ref) => {
           </Item>
         )}
         {OS === 'macos' && (
-          <Item>
+          <Item data-setting-target="settings.components.verge.layout.fields.enableTraySpeed">
             <ListItemText
               primary={t(
                 'settings.components.verge.layout.fields.enableTraySpeed',
@@ -416,7 +429,7 @@ export const LayoutViewer = forwardRef<DialogRef>((_, ref) => {
               value={verge?.enable_tray_speed ?? false}
               valueProps="checked"
               onCatch={onError}
-              onFormat={onSwitchFormat}
+              onFormat={switchChangeValue}
               onChange={(e) => onChangeData({ enable_tray_speed: e })}
               onGuard={(e) => patchVerge({ enable_tray_speed: e })}
             >
@@ -424,27 +437,7 @@ export const LayoutViewer = forwardRef<DialogRef>((_, ref) => {
             </GuardState>
           </Item>
         )}
-        {/* {OS === "macos" && (
-          <Item>
-            <ListItemText primary={t("settings.components.verge.layout.fields.enableTrayIcon")} />
-            <GuardState
-              value={
-                verge?.enable_tray_icon === false &&
-                verge?.enable_tray_speed === false
-                  ? true
-                  : (verge?.enable_tray_icon ?? true)
-              }
-              valueProps="checked"
-              onCatch={onError}
-              onFormat={onSwitchFormat}
-              onChange={(e) => onChangeData({ enable_tray_icon: e })}
-              onGuard={(e) => patchVerge({ enable_tray_icon: e })}
-            >
-              <Switch edge="end" />
-            </GuardState>
-          </Item>
-        )} */}
-        <Item>
+        <Item data-setting-target="settings.components.verge.layout.fields.proxyGroupsDisplayMode">
           <ListItemText
             primary={t(
               'settings.components.verge.layout.fields.proxyGroupsDisplayMode',
@@ -480,7 +473,7 @@ export const LayoutViewer = forwardRef<DialogRef>((_, ref) => {
             </Select>
           </GuardState>
         </Item>
-        <Item>
+        <Item data-setting-target="settings.components.verge.layout.fields.showOutboundModesInline">
           <ListItemText
             primary={t(
               'settings.components.verge.layout.fields.showOutboundModesInline',
@@ -490,7 +483,7 @@ export const LayoutViewer = forwardRef<DialogRef>((_, ref) => {
             value={verge?.tray_inline_outbound_modes ?? false}
             valueProps="checked"
             onCatch={onError}
-            onFormat={onSwitchFormat}
+            onFormat={switchChangeValue}
             onChange={(e) => onChangeData({ tray_inline_outbound_modes: e })}
             onGuard={(e) => patchVerge({ tray_inline_outbound_modes: e })}
           >
@@ -498,7 +491,7 @@ export const LayoutViewer = forwardRef<DialogRef>((_, ref) => {
           </GuardState>
         </Item>
 
-        <Item>
+        <Item data-setting-target="settings.components.verge.layout.fields.commonTrayIcon">
           <ListItemText
             primary={t(
               'settings.components.verge.layout.fields.commonTrayIcon',
@@ -511,6 +504,7 @@ export const LayoutViewer = forwardRef<DialogRef>((_, ref) => {
             onGuard={(e) => patchVerge({ common_tray_icon: e })}
           >
             <Button
+              data-setting-target="settings.components.verge.basic.actions.browse"
               variant="outlined"
               size="small"
               startIcon={
@@ -522,7 +516,7 @@ export const LayoutViewer = forwardRef<DialogRef>((_, ref) => {
               onClick={async () => {
                 if (verge?.common_tray_icon) {
                   onChangeData({ common_tray_icon: false })
-                  patchVerge({ common_tray_icon: false })
+                  patchVerge({ common_tray_icon: false }).catch(onError)
                 } else {
                   const selected = await openDialog({
                     directory: false,
@@ -536,10 +530,12 @@ export const LayoutViewer = forwardRef<DialogRef>((_, ref) => {
                   })
 
                   if (selected) {
-                    await copyIconFile(`${selected}`, 'common')
+                    await mutate(() => copyIconFile(`${selected}`, 'common'), {
+                      id: 'copy-icon:common',
+                    })
                     await initIconPath()
                     onChangeData({ common_tray_icon: true })
-                    patchVerge({ common_tray_icon: true })
+                    patchVerge({ common_tray_icon: true }).catch(onError)
                   }
                 }
               }}
@@ -551,7 +547,7 @@ export const LayoutViewer = forwardRef<DialogRef>((_, ref) => {
           </GuardState>
         </Item>
 
-        <Item>
+        <Item data-setting-target="settings.components.verge.layout.fields.systemProxyTrayIcon">
           <ListItemText
             primary={t(
               'settings.components.verge.layout.fields.systemProxyTrayIcon',
@@ -575,7 +571,7 @@ export const LayoutViewer = forwardRef<DialogRef>((_, ref) => {
               onClick={async () => {
                 if (verge?.sysproxy_tray_icon) {
                   onChangeData({ sysproxy_tray_icon: false })
-                  patchVerge({ sysproxy_tray_icon: false })
+                  patchVerge({ sysproxy_tray_icon: false }).catch(onError)
                 } else {
                   const selected = await openDialog({
                     directory: false,
@@ -588,10 +584,13 @@ export const LayoutViewer = forwardRef<DialogRef>((_, ref) => {
                     ],
                   })
                   if (selected) {
-                    await copyIconFile(`${selected}`, 'sysproxy')
+                    await mutate(
+                      () => copyIconFile(`${selected}`, 'sysproxy'),
+                      { id: 'copy-icon:sysproxy' },
+                    )
                     await initIconPath()
                     onChangeData({ sysproxy_tray_icon: true })
-                    patchVerge({ sysproxy_tray_icon: true })
+                    patchVerge({ sysproxy_tray_icon: true }).catch(onError)
                   }
                 }
               }}
@@ -603,7 +602,7 @@ export const LayoutViewer = forwardRef<DialogRef>((_, ref) => {
           </GuardState>
         </Item>
 
-        <Item>
+        <Item data-setting-target="settings.components.verge.layout.fields.tunTrayIcon">
           <ListItemText
             primary={t('settings.components.verge.layout.fields.tunTrayIcon')}
           />
@@ -623,7 +622,7 @@ export const LayoutViewer = forwardRef<DialogRef>((_, ref) => {
               onClick={async () => {
                 if (verge?.tun_tray_icon) {
                   onChangeData({ tun_tray_icon: false })
-                  patchVerge({ tun_tray_icon: false })
+                  patchVerge({ tun_tray_icon: false }).catch(onError)
                 } else {
                   const selected = await openDialog({
                     directory: false,
@@ -636,10 +635,12 @@ export const LayoutViewer = forwardRef<DialogRef>((_, ref) => {
                     ],
                   })
                   if (selected) {
-                    await copyIconFile(`${selected}`, 'tun')
+                    await mutate(() => copyIconFile(`${selected}`, 'tun'), {
+                      id: 'copy-icon:tun',
+                    })
                     await initIconPath()
                     onChangeData({ tun_tray_icon: true })
-                    patchVerge({ tun_tray_icon: true })
+                    patchVerge({ tun_tray_icon: true }).catch(onError)
                   }
                 }
               }}

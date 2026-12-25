@@ -63,6 +63,7 @@
         "settings": "تنظیمات"
       },
       "badges": {
+        "notRunning": "هسته در حال اجرا نیست",
         "adminMode": "Administrator Mode",
         "serviceMode": "حالت سرویس",
         "sidecarMode": "User Mode",
@@ -97,6 +98,9 @@
         "directMode": "حالت مستقیم",
         "group": "Group",
         "proxy": "Proxy",
+        "ruleTarget": "Rule Target",
+        "defaultRoute": "Default",
+        "ruleCount": "{{count}} rules",
         "noActiveNode": "No active proxy node"
       },
       "status": {

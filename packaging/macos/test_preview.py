@@ -22,8 +22,8 @@ class ResourceTests(unittest.TestCase):
         self.fork = Path(temp.name)
         self.directory = self.fork / "src-tauri/resources"
         self.directory.mkdir(parents=True)
-        scripts = self.fork / "scripts"
-        scripts.mkdir()
+        scripts = self.fork / "scripts/macos"
+        scripts.mkdir(parents=True)
         for name in resources.DNS_SCRIPTS:
             (scripts / name).write_bytes(b"#!/bin/bash\nexit 99\n")
         (self.directory / "geoip.dat").write_bytes(b"known data")

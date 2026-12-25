@@ -34,10 +34,7 @@ export const LayoutSidebar = (props: LayoutSidebarProps) => {
 
   const handleMenuOrderOptimisticUpdate = useCallback(
     (order: string[]) => {
-      mutateVerge(
-        (prev) => (prev ? { ...prev, menu_order: order } : prev),
-        false,
-      )
+      mutateVerge((prev) => (prev ? { ...prev, menu_order: order } : prev))
     },
     [mutateVerge],
   )
@@ -94,18 +91,20 @@ export const LayoutSidebar = (props: LayoutSidebarProps) => {
     void patchVerge({ collapse_navbar: !isCollapsed })
   }, [isCollapsed, patchVerge])
 
-  // Navigation menu items
   const navMenuItems = menuOrder.map((path, index) => {
     const item = navItemMap.get(path)
     if (!item) return null
 
+    // A registered sortable, even a disabled one, gets the drag-and-drop ARIA
+    // attributes, so screen readers announce every item as a disabled draggable.
     if (!menuUnlocked) {
       return (
-        <LayoutItem key={path} to={path} icon={item.icon}>
+        <LayoutItem key={item.path} to={item.path} icon={item.icon}>
           {t(item.label)}
         </LayoutItem>
       )
     }
+
     return (
       <SortableItem key={item.path} id={item.path} index={index}>
         {(sortable) => (
@@ -119,7 +118,6 @@ export const LayoutSidebar = (props: LayoutSidebarProps) => {
 
   return (
     <div className="layout-content__left">
-      {/* Logo */}
       <div className="the-logo" data-tauri-drag-region="false">
         <div
           data-tauri-drag-region="true"
@@ -152,7 +150,6 @@ export const LayoutSidebar = (props: LayoutSidebarProps) => {
         <UpdateButton className="the-newbtn" />
       </div>
 
-      {/* Edit navigation menu badge */}
       {menuUnlocked && (
         <Box
           sx={(theme) => ({
@@ -176,14 +173,12 @@ export const LayoutSidebar = (props: LayoutSidebarProps) => {
         </Box>
       )}
 
-      {/* Navigation menu */}
       <List className="the-menu" onContextMenu={handleMenuContextMenu}>
         <DragDropProvider sensors={SENSORS} onDragEnd={handleMenuDragEnd}>
           {navMenuItems}
         </DragDropProvider>
       </List>
 
-      {/* Context menu */}
       <Menu
         open={Boolean(menuContextPosition)}
         onClose={handleMenuContextClose}
@@ -225,7 +220,6 @@ export const LayoutSidebar = (props: LayoutSidebarProps) => {
         </MenuItem>
       </Menu>
 
-      {/* Traffic */}
       <div className="the-traffic">
         <LayoutTraffic />
       </div>

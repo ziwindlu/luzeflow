@@ -1,34 +1,40 @@
-import { useCallback, useSyncExternalStore } from 'react'
+import { useCallback, useMemo, useSyncExternalStore } from 'react'
 
 import delayManager, { type DelaySnapshot } from '@/services/delay'
+import type { ResolvedProxyMember } from '@/types/proxy-view'
 
-const NO_DELAYS: DelaySnapshot = { of: () => -1 }
-
-/** Exposes the external delay store to React, updating sort order only after a test settles. */
-export const useGroupDelays = (group: string | null): DelaySnapshot => {
+export const useGroupDelays = (
+  group: string | null,
+  member: ResolvedProxyMember | undefined,
+  menuOpen: boolean,
+): DelaySnapshot | number => {
   const subscribe = useCallback(
     (onSettle: () => void) =>
       group ? delayManager.addGroupListener(group, onSettle) : () => {},
     [group],
   )
   const read = useCallback(
-    () => (group ? delayManager.groupDelays(group) : NO_DELAYS),
-    [group],
+    () =>
+      group && menuOpen
+        ? delayManager.groupDelays(group)
+        : group && member
+          ? delayManager.getDelayFix(member, group)
+          : -1,
+    [group, member, menuOpen],
   )
 
   return useSyncExternalStore(subscribe, read, read)
 }
 
-/** Preserves unchanged group snapshot identities when another group settles. */
 export const useGroupsDelays = (
   groups: readonly string[],
 ): ReadonlyMap<string, DelaySnapshot> => {
-  // Subscribe by group membership; callers rebuild the array on every render.
-  const groupKey = groups.join(' ')
+  // Group membership must remain unambiguous when names contain spaces.
+  const groupKey = useMemo(() => JSON.stringify(groups), [groups])
 
   const subscribe = useCallback(
     (onSettle: () => void) => {
-      const names = groupKey ? groupKey.split(' ') : []
+      const names: string[] = JSON.parse(groupKey)
       const unsubscribes = names.map((name) =>
         delayManager.addGroupListener(name, onSettle),
       )

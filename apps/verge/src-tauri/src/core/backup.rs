@@ -3,20 +3,19 @@ use crate::{config::Config, process::AsyncHandler, utils::dirs};
 use anyhow::Error;
 use arc_swap::{ArcSwap, ArcSwapOption};
 use backon::{ConstantBuilder, Retryable as _};
+use clash_verge_backup_archive::BackupWriter;
 use clash_verge_logging::{Type, logging};
-use once_cell::sync::OnceCell;
 use reqwest_dav::list_cmd::{ListEntity, ListFile, ListMultiStatus};
-use smartstring::alias::String;
 use std::{
     collections::HashMap,
     env::{consts::OS, temp_dir},
     io::Write as _,
-    path::PathBuf,
-    sync::Arc,
+    path::{Path, PathBuf},
+    sync::{Arc, OnceLock},
     time::Duration,
 };
 use tokio::{fs, time::timeout};
-use zip::write::SimpleFileOptions;
+use tristr::alias::String;
 
 const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -58,7 +57,7 @@ pub struct WebDavClient {
 
 impl WebDavClient {
     pub fn global() -> &'static Self {
-        static WEBDAV_CLIENT: OnceCell<WebDavClient> = OnceCell::new();
+        static WEBDAV_CLIENT: OnceLock<WebDavClient> = OnceLock::new();
         WEBDAV_CLIENT.get_or_init(|| Self {
             config: ArcSwapOption::new(None),
             clients: ArcSwap::new(Arc::new(HashMap::new())),
@@ -182,11 +181,11 @@ impl WebDavClient {
         self.clients.store(Arc::new(HashMap::new()));
     }
 
-    pub async fn upload(&self, file_path: PathBuf, file_name: String) -> Result<(), Error> {
+    pub async fn upload(&self, file_path: &Path, file_name: String) -> Result<(), Error> {
         let client = self.get_client(Operation::Upload).await?;
         let webdav_path: String = format!("{}/{}", dirs::BACKUP_DIR, file_name).into();
 
-        let file_content = fs::read(&file_path).await?;
+        let file_content = bytes::Bytes::from(fs::read(file_path).await?);
 
         let backoff = ConstantBuilder::default()
             .with_delay(Duration::from_millis(500))
@@ -269,34 +268,58 @@ fn parse_webdav_list(xml: &str) -> Result<Vec<ListEntity>, reqwest_dav::Error> {
     multi_status.responses.into_iter().map(ListEntity::try_from).collect()
 }
 
-pub async fn create_backup() -> Result<(String, PathBuf), Error> {
+pub struct TempBackup(PathBuf);
+
+impl TempBackup {
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempBackup {
+    fn drop(&mut self) {
+        if let Err(err) = std::fs::remove_file(&self.0)
+            && err.kind() != std::io::ErrorKind::NotFound
+        {
+            logging!(warn, Type::Backup, "Failed to remove temp backup: {err:#}");
+        }
+    }
+}
+
+pub async fn create_backup() -> Result<(String, TempBackup), Error> {
     let now = chrono::Local::now().format("%Y-%m-%d_%H-%M-%S").to_string();
     let zip_file_name: String = format!("{OS}-backup-{now}.zip").into();
-    let zip_path = temp_dir().join(zip_file_name.as_str());
+    let zip_path = temp_dir().join(format!("{}-{zip_file_name}", nanoid::nanoid!()));
 
-    let value = zip_path.clone();
-    let file = AsyncHandler::spawn_blocking(move || std::fs::File::create(&value)).await??;
-    let mut zip = zip::ZipWriter::new(file);
-    zip.add_directory("profiles/", SimpleFileOptions::default())?;
-    let options = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    let (mut archive, mut temp) = AsyncHandler::spawn_blocking(move || {
+        let file = std::fs::File::create_new(&zip_path)?;
+        let temp = TempBackup(zip_path);
+        Ok::<_, Error>((BackupWriter::new(file)?, temp))
+    })
+    .await??;
 
-    if let Ok(mut entries) = fs::read_dir(dirs::app_profiles_dir()?).await {
+    {
+        let mut entries = fs::read_dir(dirs::app_profiles_dir()?).await?;
         while let Some(entry) = entries.next_entry().await? {
             let path = entry.path();
-            if path.is_file() {
+            if fs::metadata(&path).await?.is_file() {
                 let file_name_os = entry.file_name();
-                let file_name = file_name_os
-                    .to_str()
-                    .ok_or_else(|| anyhow::Error::msg("Invalid file name encoding"))?;
-                let backup_path = format!("profiles/{}", file_name);
-                zip.start_file(backup_path, options)?;
-                let file_content = fs::read(&path).await?;
-                zip.write_all(&file_content)?;
+                (archive, temp) = AsyncHandler::spawn_blocking(move || {
+                    let file_name = file_name_os
+                        .to_str()
+                        .ok_or_else(|| anyhow::Error::msg("Invalid file name encoding"))?;
+                    let mut source = std::fs::File::open(path)?;
+                    std::io::copy(&mut source, &mut archive.start_profile(file_name)?)?;
+                    Ok::<_, Error>((archive, temp))
+                })
+                .await??;
             }
         }
     }
-    zip.start_file(dirs::CLASH_CONFIG, options)?;
-    zip.write_all(fs::read(dirs::clash_path()?).await?.as_slice())?;
+
+    archive
+        .start_file(dirs::CLASH_CONFIG)?
+        .write_all(&fs::read(dirs::clash_path()?).await?)?;
 
     let verge_text = fs::read_to_string(dirs::verge_path()?).await?;
     let mut verge_config: serde_json::Value = serde_yaml_ng::from_str(&verge_text)?;
@@ -305,17 +328,20 @@ pub async fn create_backup() -> Result<(String, PathBuf), Error> {
         obj.remove("webdav_password");
         obj.remove("webdav_url");
     }
-    zip.start_file(dirs::VERGE_CONFIG, options)?;
-    zip.write_all(serde_yaml_ng::to_string(&verge_config)?.as_bytes())?;
+    archive
+        .start_file(dirs::VERGE_CONFIG)?
+        .write_all(serde_yaml_ng::to_string(&verge_config)?.as_bytes())?;
 
     let dns_config_path = dirs::app_home_dir()?.join(DNS_CONFIG);
-    if dns_config_path.exists() {
-        zip.start_file(DNS_CONFIG, options)?;
-        zip.write_all(fs::read(&dns_config_path).await?.as_slice())?;
+    if fs::try_exists(&dns_config_path).await? {
+        archive
+            .start_file(DNS_CONFIG)?
+            .write_all(&fs::read(&dns_config_path).await?)?;
     }
 
-    zip.start_file(dirs::PROFILE_YAML, options)?;
-    zip.write_all(fs::read(dirs::profiles_path()?).await?.as_slice())?;
-    zip.finish()?;
-    Ok((zip_file_name, zip_path))
+    archive
+        .start_file(dirs::PROFILE_YAML)?
+        .write_all(&fs::read(dirs::profiles_path()?).await?)?;
+    archive.finish()?;
+    Ok((zip_file_name, temp))
 }

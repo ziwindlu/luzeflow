@@ -1,13 +1,16 @@
-use crate::{config::with_encryption, process::AsyncHandler};
+use crate::core::notify::NoticeStatus;
+use crate::{
+    config::{mihomo_yaml, with_encryption},
+    process::AsyncHandler,
+};
 use anyhow::{Context as _, Result, anyhow, bail};
 use clash_verge_logging::{Type, logging};
 use nanoid::nanoid;
-use scopeguard::{ScopeGuard, guard};
 use serde::{Serialize, de::DeserializeOwned};
-use serde_yaml_ng::{Mapping, Value};
+use serde_yaml_ng::Mapping;
 use std::{
+    mem::DropGuard,
     path::{Path, PathBuf},
-    str::FromStr,
 };
 use tokio::io::AsyncWriteExt as _;
 
@@ -16,9 +19,13 @@ pub async fn read_yaml<T: DeserializeOwned>(path: &Path) -> Result<T> {
         bail!("file not found \"{}\"", path.display());
     }
 
-    let yaml_str = tokio::fs::read_to_string(path).await?;
+    let yaml_str = tokio::fs::read_to_string(path)
+        .await
+        .with_context(|| format!("failed to read YAML file {}", path.display()))?;
 
-    Ok(with_encryption(|| async { serde_yaml_ng::from_str::<T>(&yaml_str) }).await?)
+    with_encryption(|| async { serde_yaml_ng::from_str::<T>(&yaml_str) })
+        .await
+        .with_context(|| format!("failed to parse YAML file {}", path.display()))
 }
 
 pub async fn read_mapping(path: &Path) -> Result<Mapping> {
@@ -40,40 +47,34 @@ pub async fn read_mapping(path: &Path) -> Result<Mapping> {
 }
 
 fn parse_mapping(yaml_str: String, path: PathBuf) -> Result<Mapping> {
-    match serde_yaml_ng::from_str::<serde_yaml_ng::Value>(&yaml_str) {
-        Ok(mut val) => {
-            val.apply_merge()
-                .with_context(|| format!("failed to apply merge \"{}\"", path.display()))?;
-
-            match val {
-                Value::Mapping(map) => Ok(map),
-                _ => Err(anyhow!("failed to transform to yaml mapping \"{}\"", path.display())),
-            }
-        }
+    let parsed = match mihomo_yaml::parse_profile(&yaml_str) {
+        Ok(parsed) => parsed,
         Err(err) => {
             let error_msg = format!("YAML syntax error in {}: {}", path.display(), err);
             logging!(error, Type::Config, "{}", error_msg);
 
-            crate::core::handle::Handle::notice_message("config_validate::yaml_syntax_error", &error_msg);
+            crate::core::handle::Handle::notice(NoticeStatus::ConfigValidateYamlSyntaxError, error_msg.as_str());
 
             bail!("YAML syntax error: {}", err)
         }
+    };
+    if parsed.short_id_fallback {
+        logging!(warn, Type::Config, "kept numeric short-id in {}", path.display());
     }
+    parsed
+        .into_mapping()
+        .with_context(|| format!("failed to apply merge \"{}\"", path.display()))?
+        .ok_or_else(|| anyhow!("failed to transform to yaml mapping \"{}\"", path.display()))
 }
 
 pub async fn save_yaml<T: Serialize + Sync>(path: &Path, data: &T, prefix: Option<&str>) -> Result<()> {
     let data_str = with_encryption(|| async { serde_yaml_ng::to_string(data) }).await?;
 
-    let yaml_str = match prefix {
-        Some(prefix) => format!("{prefix}\n\n{data_str}"),
-        None => data_str,
-    };
-
-    save_yaml_str(path, &yaml_str).await
+    save_yaml_str(path, &data_str, prefix).await
 }
 
 /// Atomic replace with pre-serialized content; the payload must not need the encryption scope.
-pub async fn save_yaml_str(path: &Path, yaml_str: &str) -> Result<()> {
+pub async fn save_yaml_str(path: &Path, yaml_str: &str, prefix: Option<&str>) -> Result<()> {
     let (temporary, file) = loop {
         let temporary = path.with_extension(format!("tmp-{}-{}", std::process::id(), nanoid!()));
         match std::fs::OpenOptions::new()
@@ -95,13 +96,20 @@ pub async fn save_yaml_str(path: &Path, yaml_str: &str) -> Result<()> {
         }
     };
 
-    let temporary = guard(temporary, |path| {
+    let temporary = DropGuard::new(temporary, |path| {
         let _ = std::fs::remove_file(path);
     });
     let mut file = tokio::fs::File::from_std(file);
-    file.write_all(yaml_str.as_bytes())
-        .await
-        .with_context(|| format!("failed to write temporary file for \"{}\"", path.display()))?;
+    async fn write_chunk(file: &mut tokio::fs::File, bytes: &[u8], path: &Path) -> Result<()> {
+        file.write_all(bytes)
+            .await
+            .with_context(|| format!("failed to write temporary file for \"{}\"", path.display()))
+    }
+    if let Some(prefix) = prefix {
+        write_chunk(&mut file, prefix.as_bytes(), path).await?;
+        write_chunk(&mut file, b"\n\n", path).await?;
+    }
+    write_chunk(&mut file, yaml_str.as_bytes(), path).await?;
     file.flush()
         .await
         .with_context(|| format!("failed to flush temporary file for \"{}\"", path.display()))?;
@@ -122,7 +130,7 @@ pub async fn save_yaml_str(path: &Path, yaml_str: &str) -> Result<()> {
 
     std::fs::rename(temporary.as_path(), path)
         .with_context(|| format!("failed to replace file \"{}\"", path.display()))?;
-    let _ = ScopeGuard::into_inner(temporary);
+    let _ = DropGuard::dismiss(temporary);
     Ok(())
 }
 
@@ -137,102 +145,7 @@ pub fn get_uid(prefix: &str) -> String {
     format!("{prefix}{id}")
 }
 
-pub fn parse_str<T: FromStr>(target: &str, key: &str) -> Option<T> {
-    target.split(';').map(str::trim).find_map(|s| {
-        let mut parts = s.splitn(2, '=');
-        match (parts.next(), parts.next()) {
-            (Some(k), Some(v)) if k == key => v.parse::<T>().ok(),
-            _ => None,
-        }
-    })
-}
-
-/// Masks query values and token-like path segments for logging.
-pub fn mask_url(url: &str) -> String {
-    let (path_part, query_part) = match url.find('?') {
-        Some(pos) => (&url[..pos], Some(&url[pos + 1..])),
-        None => (url, None),
-    };
-
-    let host_end = path_part
-        .find("://")
-        .and_then(|scheme_end| {
-            path_part[scheme_end + 3..]
-                .find('/')
-                .map(|slash| scheme_end + 3 + slash)
-        })
-        .unwrap_or(path_part.len());
-
-    let scheme_and_host = &path_part[..host_end];
-    let path = &path_part[host_end..]; // starts with '/' or empty
-
-    let mut result = scheme_and_host.to_owned();
-
-    if !path.is_empty() {
-        let masked: Vec<&str> = path
-            .split('/')
-            .map(|seg| if seg.len() > 16 { "***" } else { seg })
-            .collect();
-        result.push_str(&masked.join("/"));
-    }
-
-    if let Some(query) = query_part {
-        result.push('?');
-        let masked_query: Vec<String> = query
-            .split('&')
-            .map(|param| match param.find('=') {
-                Some(eq) => format!("{}=***", &param[..eq]),
-                None => param.to_owned(),
-            })
-            .collect();
-        result.push_str(&masked_query.join("&"));
-    }
-
-    result
-}
-
-/// Masks every HTTP(S) URL embedded in a log string while preserving surrounding text.
-pub fn mask_err(err: &str) -> String {
-    let mut result = String::with_capacity(err.len());
-    let mut remaining = err;
-
-    loop {
-        let http = remaining.find("http://");
-        let https = remaining.find("https://");
-        let start = match (http, https) {
-            (None, None) => {
-                result.push_str(remaining);
-                break;
-            }
-            (Some(a), None) | (None, Some(a)) => a,
-            (Some(a), Some(b)) => a.min(b),
-        };
-
-        result.push_str(&remaining[..start]);
-        remaining = &remaining[start..];
-
-        let url_end = remaining
-            .find(|c: char| c.is_whitespace() || matches!(c, ')' | ']' | '"' | '\''))
-            .unwrap_or(remaining.len());
-
-        result.push_str(&mask_url(&remaining[..url_end]));
-        remaining = &remaining[url_end..];
-    }
-
-    result
-}
-
-pub fn get_last_part_and_decode(url: &str) -> Option<String> {
-    let path = url.split('?').next().unwrap_or("");
-    let segments: Vec<&str> = path.split('/').collect();
-    let last_segment = segments.last()?;
-
-    Some(
-        percent_encoding::percent_decode_str(last_segment)
-            .decode_utf8_lossy()
-            .to_string(),
-    )
-}
+pub use clash_verge_subscription::{mask_err, mask_url};
 
 pub fn open_file(path: PathBuf) -> Result<()> {
     open::that_detached(path.as_os_str())?;

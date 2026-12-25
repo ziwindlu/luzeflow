@@ -11,7 +11,6 @@ use std::{
     str::FromStr as _,
 };
 
-/// The config key of the Mixed Port, named once so callers stop spelling it out.
 pub(crate) const MIXED_PORT_KEY: &str = "mixed-port";
 
 const PROXY_LISTENERS: [(&str, &str, &[ListenerTransport]); 5] = [
@@ -30,15 +29,11 @@ const PROXY_LISTENERS: [(&str, &str, &[ListenerTransport]); 5] = [
     ),
 ];
 
-/// The config key of every proxy listener.
-///
-/// Callers that need "every listener except one" filter this rather than keeping their own
-/// list, so adding a listener cannot be half-applied.
 pub(crate) fn proxy_listener_keys() -> impl Iterator<Item = &'static str> {
     PROXY_LISTENERS.iter().map(|(key, _, _)| *key)
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ProxyPortSettings {
     pub mixed_port: u16,
@@ -48,27 +43,27 @@ pub struct ProxyPortSettings {
     pub tproxy: ToggleableProxyPort,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize)]
+#[derive(Clone, Copy, Debug, Deserialize, specta::Type)]
 pub struct ToggleableProxyPort {
     pub enabled: bool,
     pub port: u16,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ListenerProbe {
     pub address: String,
     pub transports: Vec<ListenerTransport>,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Hash, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Hash, Serialize, specta::Type)]
 #[serde(rename_all = "lowercase")]
 pub enum ListenerTransport {
     Tcp,
     Udp,
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize)]
+#[derive(Debug, PartialEq, Eq, Serialize, specta::Type)]
 #[serde(tag = "status", rename_all = "camelCase")]
 pub enum ListenerProbeOutcome {
     Available,
@@ -77,7 +72,7 @@ pub enum ListenerProbeOutcome {
     Indeterminate { message: String },
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize)]
+#[derive(Debug, PartialEq, Eq, Serialize, specta::Type)]
 #[serde(tag = "status", rename_all = "camelCase")]
 pub enum SaveProxyPortsOutcome {
     Saved,
@@ -110,8 +105,6 @@ impl ListenerBindScope {
         probe_claims(&claims)
     }
 
-    /// Whether `port` is provably free — for picking a replacement, where anything short of
-    /// proof should skip the candidate.
     pub(crate) fn mixed_port_is_available(&self, port: u16) -> bool {
         matches!(self.probe_mixed_port(port), ListenerProbeOutcome::Available)
     }
@@ -271,10 +264,7 @@ fn proxy_bind_addresses(config: &Mapping) -> Result<Vec<IpAddr>> {
         return Ok(vec![IpAddr::V4(Ipv4Addr::LOCALHOST)]);
     }
 
-    let normalized = bind_address
-        .strip_prefix('[')
-        .and_then(|address| address.strip_suffix(']'))
-        .unwrap_or(bind_address);
+    let normalized = bind_address.strip_circumfix('[', ']').unwrap_or(bind_address);
     Ok(vec![
         IpAddr::from_str(normalized).with_context(|| format!("invalid bind-address {bind_address:?}"))?,
     ])
@@ -298,11 +288,7 @@ fn parse_listener_address(address: &str) -> Result<(Vec<IpAddr>, u16)> {
     if port == 0 {
         bail!("listener port must be between 1 and 65535");
     }
-    let host = host
-        .trim()
-        .strip_prefix('[')
-        .and_then(|host| host.strip_suffix(']'))
-        .unwrap_or_else(|| host.trim());
+    let host = host.trim().strip_circumfix('[', ']').unwrap_or_else(|| host.trim());
     if host.eq_ignore_ascii_case("localhost") {
         return Ok((vec![IpAddr::V4(Ipv4Addr::LOCALHOST)], port));
     }
@@ -344,16 +330,6 @@ fn claims_overlap(left: &BindClaim, right: &BindClaim) -> bool {
         && (left.address == right.address || left.address.is_unspecified() || right.address.is_unspecified())
 }
 
-/// Whether a refused bind can be dismissed because nothing is actually serving the claim.
-///
-/// A refused bind is not proof a port is in use: `SO_REUSEADDR` cannot reuse a `TIME_WAIT` socket
-/// owned by a *different* user, and a service-managed Core runs as root while this process does
-/// not. So every port the Core used is briefly unbindable here even though the Core itself could
-/// rebind it at once (measured on macOS 26). "Is anything answering?" survives that asymmetry;
-/// "can I bind?" does not.
-///
-/// Restrictions, both deliberate: every concrete guard for a wildcard claim must be checked before
-/// it can be cleared. UDP has no lingering state, so a refused UDP bind is always a live socket.
 fn nothing_is_serving(claim: &BindClaim) -> bool {
     const ANSWER_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(200);
 
@@ -424,7 +400,6 @@ fn probe_claims(claims: &[BindClaim]) -> ListenerProbeOutcome {
             }
         }
     }
-    // No one-socket-per-claim assertion: a dismissed claim is one this process never bound.
     drop(sockets);
     ListenerProbeOutcome::Available
 }
@@ -438,7 +413,6 @@ fn bind_claim(claim: &BindClaim) -> io::Result<Vec<Socket>> {
         let mut guard_addresses = if claim.address.is_unspecified() {
             NetworkInterface::show()
                 .unwrap_or_else(|error| {
-                    // Losing the interface list shrinks the guard to loopback — say so.
                     logging!(
                         warn,
                         LogType::Network,
@@ -452,7 +426,6 @@ fn bind_claim(claim: &BindClaim) -> io::Result<Vec<Socket>> {
                 .flat_map(|interface| interface.addr)
                 .map(|address| address.ip())
                 .filter(|candidate| {
-                    // Link-local addresses are the likeliest to vanish mid-probe.
                     candidate.is_ipv4() == claim.address.is_ipv4()
                         && match candidate {
                             IpAddr::V4(address) => !address.is_unspecified() && !address.is_link_local(),
@@ -546,18 +519,16 @@ fn bind_socket(claim: &BindClaim) -> io::Result<Socket> {
 }
 
 fn is_bind_conflict(error: &io::Error) -> bool {
-    if error.kind() == io::ErrorKind::AddrInUse {
-        return true;
-    }
-
     #[cfg(windows)]
     {
         use windows_sys::Win32::Networking::WinSock::WSAEACCES;
 
-        error.raw_os_error() == Some(WSAEACCES)
+        error.kind() == io::ErrorKind::AddrInUse || error.raw_os_error() == Some(WSAEACCES)
     }
     #[cfg(not(windows))]
-    false
+    {
+        error.kind() == io::ErrorKind::AddrInUse
+    }
 }
 
 #[cfg(windows)]
@@ -923,7 +894,6 @@ mod tests {
         Ok(())
     }
 
-    /// The startup fallback only moves on a proven `Conflict`, so a taken port must report one.
     #[test]
     fn startup_scope_reports_a_conflict_rather_than_an_unreachable_answer() -> anyhow::Result<()> {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;

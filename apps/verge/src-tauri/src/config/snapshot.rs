@@ -3,7 +3,7 @@ use anyhow::{Context as _, Result, bail};
 use std::{io::ErrorKind, path::PathBuf};
 
 pub(crate) struct FileSnapshot {
-    path: PathBuf,
+    pub(crate) path: PathBuf,
     content: Option<Vec<u8>>,
 }
 
@@ -23,6 +23,10 @@ async fn capture_files(paths: &[PathBuf]) -> Result<Vec<FileSnapshot>> {
         });
     }
     Ok(snapshots)
+}
+
+pub(crate) async fn capture_verge_file() -> Result<Vec<FileSnapshot>> {
+    capture_files(&[dirs::verge_path()?]).await
 }
 
 pub(crate) async fn capture_config_files() -> Result<Vec<FileSnapshot>> {

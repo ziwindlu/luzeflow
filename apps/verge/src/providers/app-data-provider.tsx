@@ -1,16 +1,16 @@
-import React, { useCallback, useEffect, useMemo, useRef } from 'react'
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   getBaseConfig,
   getRuleProviders,
   getRules,
 } from 'tauri-plugin-mihomo-api'
 
+import { resolveClashMode } from '@/hooks/clash-mode'
 import { useClashInfo, useRuntimeConfig } from '@/hooks/use-clash'
-import { runStateQueryKey } from '@/hooks/use-system-state'
 import { useVerge } from '@/hooks/use-verge'
-import { getProxyView, getRuntimeState, getSystemProxy } from '@/services/cmds'
-import { subscribeVergeEvents } from '@/services/events'
+import { getProxyView, getSystemProxy } from '@/services/cmds'
 import { useQuery } from '@/services/query-client'
+import { useRunState } from '@/store/app-store-context'
 import { resolveDisplayedMixedPort } from '@/utils/mixed-port'
 
 import {
@@ -27,7 +27,7 @@ const TQ_MIHOMO = {
   refetchOnReconnect: false,
   staleTime: 1500,
   retry: 3,
-  retryDelay: (attempt: number) => Math.min(200 * 2 ** attempt, 3000),
+  retryDelay: 100,
 } as const
 
 const TQ_DEFAULTS = {
@@ -43,7 +43,6 @@ function useStableFn<T extends (...args: any[]) => any>(fn: T): T {
   return useCallback((...args: Parameters<T>) => ref.current(...args), []) as T
 }
 
-// 全局数据提供者组件
 export const AppDataProvider = ({
   children,
 }: {
@@ -52,6 +51,11 @@ export const AppDataProvider = ({
   const { verge } = useVerge()
   const { data: runtimeConfig } = useRuntimeConfig()
   const { clashInfo } = useClashInfo()
+  const [proxyViewConsumers, setProxyViewConsumers] = useState(0)
+  const registerProxyViewConsumer = useCallback(() => {
+    setProxyViewConsumers((count) => count + 1)
+    return () => setProxyViewConsumers((count) => count - 1)
+  }, [])
 
   const {
     data: proxyView,
@@ -61,7 +65,7 @@ export const AppDataProvider = ({
   } = useQuery({
     queryKey: ['getProxyView'],
     queryFn: getProxyView,
-    refetchInterval: 15000,
+    refetchInterval: proxyViewConsumers > 0 ? 15000 : false,
     refetchIntervalInBackground: false,
     ...TQ_MIHOMO,
   })
@@ -95,12 +99,8 @@ export const AppDataProvider = ({
     ...TQ_DEFAULTS,
   })
 
-  // Same key as `useSystemState`, so this is the one Run State cache entry, not a second one.
-  const { data: runState, isPending: isRunningModePending } = useQuery({
-    queryKey: runStateQueryKey,
-    queryFn: getRuntimeState,
-    ...TQ_DEFAULTS,
-  })
+  const runState = useRunState()
+  const isRunningModePending = runState == null
   const runningMode = runState?.mode
 
   const refreshProxy = useStableFn(_refetchProxyView)
@@ -109,21 +109,19 @@ export const AppDataProvider = ({
   const refreshSysproxy = useStableFn(_refetchSysproxy)
   const refreshRuleProviders = useStableFn(_refetchRuleProviders)
 
+  const retriedConfigRef = useRef(false)
   useEffect(() => {
-    let lastProxyUpdateTime = 0
-    const refreshThrottle = 800
-
-    const handleRefreshProxy = () => {
-      const now = Date.now()
-      if (now - lastProxyUpdateTime <= refreshThrottle) return
-      lastProxyUpdateTime = now
-      refreshProxy().catch(() => {})
+    if (runningMode === 'NotRunning') {
+      retriedConfigRef.current = false
+      return
     }
+    if (!runningMode || isClashConfigPending || retriedConfigRef.current) return
+    if (resolveClashMode(clashConfig?.mode)) return
 
-    return subscribeVergeEvents({
-      'verge://refresh-proxy-config': handleRefreshProxy,
-    })
-  }, [refreshProxy])
+    // SWR may exhaust its retries before the core starts accepting requests.
+    retriedConfigRef.current = true
+    void refreshClashConfig()
+  }, [runningMode, isClashConfigPending, clashConfig?.mode, refreshClashConfig])
 
   const refreshAll = useCallback(async () => {
     await Promise.all([
@@ -146,8 +144,9 @@ export const AppDataProvider = ({
       proxyView,
       isProxyViewPending,
       isProxyViewError: Boolean(proxyViewError),
+      registerConsumer: registerProxyViewConsumer,
     }),
-    [proxyView, isProxyViewPending, proxyViewError],
+    [proxyView, isProxyViewPending, proxyViewError, registerProxyViewConsumer],
   )
 
   const rulesValue = useMemo(
@@ -182,11 +181,9 @@ export const AppDataProvider = ({
       const isPacMode = verge.proxy_auto_config ?? false
 
       if (isPacMode) {
-        // PAC模式：显示我们期望设置的代理地址
         const proxyHost = verge.proxy_host || '127.0.0.1'
         return `${proxyHost}:${displayedMixedPort}`
       } else {
-        // HTTP代理模式：优先使用系统地址，但如果格式不正确则使用期望地址
         const systemServer = sysproxy?.server
         if (
           systemServer &&
@@ -195,7 +192,6 @@ export const AppDataProvider = ({
         ) {
           return systemServer
         } else {
-          // 系统地址无效，返回期望的代理地址
           const proxyHost = verge.proxy_host || '127.0.0.1'
           return `${proxyHost}:${displayedMixedPort}`
         }

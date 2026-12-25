@@ -78,7 +78,7 @@ export function AutoBackupSettings() {
     _: ChangeEvent<HTMLInputElement>,
     checked: boolean,
   ) => {
-    applyPatch(
+    void applyPatch(
       { scheduleEnabled: checked },
       {
         enable_auto_backup_schedule: checked,
@@ -91,7 +91,10 @@ export function AutoBackupSettings() {
     _: ChangeEvent<HTMLInputElement>,
     checked: boolean,
   ) => {
-    applyPatch({ changeEnabled: checked }, { auto_backup_on_change: checked })
+    void applyPatch(
+      { changeEnabled: checked },
+      { auto_backup_on_change: checked },
+    )
   }
 
   const handleIntervalInputChange = (event: ChangeEvent<HTMLInputElement>) => {
@@ -122,7 +125,7 @@ export function AutoBackupSettings() {
       return
     }
 
-    applyPatch(
+    void applyPatch(
       { intervalHours: clamped },
       { auto_backup_interval_hours: clamped },
     )
@@ -133,7 +136,11 @@ export function AutoBackupSettings() {
 
   return (
     <Fragment>
-      <ListItem divider disableGutters>
+      <ListItem
+        data-setting-target="settings.modals.backup.auto.scheduleLabel"
+        divider
+        disableGutters
+      >
         <Stack
           direction="row"
           spacing={1}
@@ -152,7 +159,11 @@ export function AutoBackupSettings() {
         </Stack>
       </ListItem>
 
-      <ListItem divider disableGutters>
+      <ListItem
+        data-setting-target="settings.modals.backup.auto.intervalLabel"
+        divider
+        disableGutters
+      >
         <Stack
           direction="row"
           spacing={2}
@@ -194,7 +205,11 @@ export function AutoBackupSettings() {
         </Stack>
       </ListItem>
 
-      <ListItem divider disableGutters>
+      <ListItem
+        data-setting-target="settings.modals.backup.auto.changeLabel"
+        divider
+        disableGutters
+      >
         <Stack
           direction="row"
           spacing={1}

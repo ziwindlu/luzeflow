@@ -1,12 +1,16 @@
+use crate::core::notify::NoticeStatus;
 use crate::process::AsyncHandler;
 use crate::singleton;
 use crate::utils::notification::{NotificationEvent, notify_event};
 use crate::utils::window_manager::WindowManager;
-use crate::{config::Config, core::handle, feat, module::lightweight::entry_lightweight_mode};
+use crate::{
+    config::Config,
+    core::{CoreManager, handle, lightweight::entry_lightweight_mode},
+    feat,
+};
 use anyhow::{Result, bail};
 use arc_swap::ArcSwap;
 use clash_verge_logging::{Type, logging};
-use smartstring::alias::String;
 use std::{
     collections::HashMap,
     fmt,
@@ -17,8 +21,8 @@ use std::{
     },
 };
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt as _, ShortcutState};
+use tristr::alias::String;
 
-/// Enum representing all available hotkey functions
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum HotkeyFunction {
     OpenOrCloseDashboard,
@@ -76,7 +80,6 @@ impl FromStr for HotkeyFunction {
 
 #[cfg(target_os = "macos")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-/// Enum representing predefined system hotkeys
 pub enum SystemHotkey {
     CmdQ,
     CmdW,
@@ -114,7 +117,6 @@ impl Hotkey {
         }
     }
 
-    /// Execute the function associated with a hotkey function enum
     fn execute_function(function: HotkeyFunction) {
         match function {
             HotkeyFunction::OpenOrCloseDashboard => {
@@ -125,23 +127,23 @@ impl Hotkey {
             }
             HotkeyFunction::ClashModeRule => {
                 AsyncHandler::spawn(async move || {
-                    // 错误已在 change_clash_mode 内部记录，此处显式忽略返回值
-                    let _ = feat::change_clash_mode("rule".into()).await;
-                    notify_event(NotificationEvent::ClashModeChanged { mode: "Rule" }).await;
+                    if feat::change_clash_mode("rule".into()).await.is_ok() {
+                        notify_event(NotificationEvent::ClashModeChanged { mode: "Rule" }).await;
+                    }
                 });
             }
             HotkeyFunction::ClashModeGlobal => {
                 AsyncHandler::spawn(async move || {
-                    // 错误已在 change_clash_mode 内部记录，此处显式忽略返回值
-                    let _ = feat::change_clash_mode("global".into()).await;
-                    notify_event(NotificationEvent::ClashModeChanged { mode: "Global" }).await;
+                    if feat::change_clash_mode("global".into()).await.is_ok() {
+                        notify_event(NotificationEvent::ClashModeChanged { mode: "Global" }).await;
+                    }
                 });
             }
             HotkeyFunction::ClashModeDirect => {
                 AsyncHandler::spawn(async move || {
-                    // 错误已在 change_clash_mode 内部记录，此处显式忽略返回值
-                    let _ = feat::change_clash_mode("direct".into()).await;
-                    notify_event(NotificationEvent::ClashModeChanged { mode: "Direct" }).await;
+                    if feat::change_clash_mode("direct".into()).await.is_ok() {
+                        notify_event(NotificationEvent::ClashModeChanged { mode: "Direct" }).await;
+                    }
                 });
             }
             HotkeyFunction::ToggleSystemProxy => {
@@ -164,7 +166,7 @@ impl Hotkey {
                 });
             }
             HotkeyFunction::ReactivateProfiles => {
-                AsyncHandler::spawn(async move || match feat::enhance_profiles().await {
+                AsyncHandler::spawn(async move || match CoreManager::global().update_config_forced().await {
                     Ok(outcome) if outcome.is_valid() => {
                         handle::Handle::refresh_clash();
                         notify_event(NotificationEvent::ProfilesReactivated).await;
@@ -177,7 +179,7 @@ impl Hotkey {
                             "Hotkey profile reactivation failed validation: {}",
                             message.as_str()
                         );
-                        handle::Handle::notice_message("reactivate_profiles::error", message);
+                        handle::Handle::notice(NoticeStatus::ReactivateProfilesError, message);
                     }
                     Err(err) => {
                         logging!(
@@ -186,7 +188,7 @@ impl Hotkey {
                             "Failed to reactivate subscriptions via hotkey: {}",
                             err
                         );
-                        handle::Handle::notice_message("reactivate_profiles::error", err.to_string());
+                        handle::Handle::notice(NoticeStatus::ReactivateProfilesError, err.to_string());
                     }
                 });
             }
@@ -200,14 +202,12 @@ impl Hotkey {
             HotkeyFunction::Hide => {
                 AsyncHandler::spawn(async move || {
                     feat::hide().await;
-                    notify_event(NotificationEvent::AppHidden).await;
                 });
             }
         }
     }
 
     #[cfg(target_os = "macos")]
-    /// Register a system hotkey using enum
     pub async fn register_system_hotkey(&self, hotkey: SystemHotkey) -> Result<()> {
         let hotkey_str = hotkey.to_string();
         let function = hotkey.function();
@@ -215,13 +215,11 @@ impl Hotkey {
     }
 
     #[cfg(target_os = "macos")]
-    /// Unregister a system hotkey using enum
     pub fn unregister_system_hotkey(&self, hotkey: SystemHotkey) -> Result<()> {
         let hotkey_str = hotkey.to_string();
         self.unregister(&hotkey_str)
     }
 
-    /// Register a hotkey with function enum
     #[allow(clippy::unused_async)]
     pub async fn register_hotkey_with_function(&self, hotkey: &str, function: HotkeyFunction) -> Result<()> {
         let app_handle = handle::Handle::app_handle();
@@ -325,7 +323,6 @@ impl Hotkey {
             enable_global_hotkey
         );
 
-        // Extract hotkeys data before async operations
         let hotkeys = verge.latest_arc().hotkeys.clone();
 
         if let Some(hotkeys) = hotkeys {
@@ -386,7 +383,6 @@ impl Hotkey {
         Ok(())
     }
 
-    /// Register a hotkey with string-based function (backward compatibility)
     pub async fn register(&self, hotkey: &str, func: &str) -> Result<()> {
         let function = HotkeyFunction::from_str(func)?;
         self.register_hotkey_with_function(hotkey, function).await
@@ -401,7 +397,6 @@ impl Hotkey {
     }
 
     pub async fn update(&self, new_hotkeys: Vec<String>) -> Result<()> {
-        // Extract current hotkeys before async operations
         let current_hotkeys = &*self.current.load();
         let old_map = Self::get_map_from_vec(current_hotkeys);
         let new_map = Self::get_map_from_vec(&new_hotkeys);
@@ -416,7 +411,6 @@ impl Hotkey {
             self.register(key, func).await?;
         }
 
-        // Update the current hotkeys after all async operations
         self.current.store(Arc::new(new_hotkeys));
         Ok(())
     }
@@ -464,14 +458,5 @@ impl Hotkey {
         });
 
         (del_list, add_list)
-    }
-}
-
-impl Drop for Hotkey {
-    fn drop(&mut self) {
-        let app_handle = handle::Handle::app_handle();
-        if let Err(e) = app_handle.global_shortcut().unregister_all() {
-            logging!(error, Type::Hotkey, "Error unregistering all hotkeys: {:?}", e);
-        }
     }
 }

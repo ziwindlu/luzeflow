@@ -15,8 +15,10 @@ import { useTranslation } from 'react-i18next'
 import { EditorViewer } from '@/components/profile/editor-viewer'
 import { useEditorDocument } from '@/hooks/use-editor-document'
 import { viewProfile, readProfileFile, saveProfileFile } from '@/services/cmds'
+import { mutate } from '@/services/mutate'
 import { showNotice } from '@/services/notice-service'
 
+import { EnhanceHint } from './enhance-hint'
 import { LogViewer } from './log-viewer'
 import { ProfileBox } from './profile-box'
 
@@ -28,8 +30,6 @@ interface Props {
 
 const EMPTY_LOG_INFO: [string, string][] = []
 
-// Default global extend script content (mirrors `ITEM_SCRIPT` in
-// src-tauri/src/utils/tmpl.rs).
 const DEFAULT_SCRIPT = `// Define main function (script entry)
 
 function main(config, profileName) {
@@ -37,7 +37,6 @@ function main(config, profileName) {
 }
 `
 
-// profile enhanced item
 export const ProfileMore = (props: Props) => {
   const { id, logInfo, onSave } = props
 
@@ -51,6 +50,7 @@ export const ProfileMore = (props: Props) => {
   const loadDocument = useCallback(() => readProfileFile(id), [id])
   const document = useEditorDocument({
     open: fileOpen,
+    setOpen: setFileOpen,
     load: loadDocument,
   })
 
@@ -62,7 +62,10 @@ export const ProfileMore = (props: Props) => {
   const onOpenFile = useLockFn(async () => {
     setAnchorEl(null)
     try {
-      await viewProfile(id)
+      await mutate(() => viewProfile(id), {
+        id: 'view-profile',
+        errorNotice: false,
+      })
     } catch (err) {
       showNotice.error(err)
     }
@@ -93,19 +96,22 @@ export const ProfileMore = (props: Props) => {
     lineHeight: 1,
   }
 
-  const handleSave = useLockFn(async () => {
+  const handleSave = async () => {
     const currentValue = document.value
-    if (!(await saveProfileFile(id, currentValue))) {
-      await document.reload()
-      return
-    }
+    const result = await mutate(() => saveProfileFile(id, currentValue), {
+      id: `save-profile-file:${id}`,
+      errorNotice: false,
+    })
+    if (!result.ok || !result.value) return false
     onSave?.(document.savedValue, currentValue)
     document.markSaved(currentValue)
-  })
+    return true
+  }
 
+  const { setValue } = document
   const handleResetToDefault = useCallback(() => {
-    document.setValue(DEFAULT_SCRIPT)
-  }, [document])
+    setValue(DEFAULT_SCRIPT)
+  }, [setValue])
 
   return (
     <>
@@ -213,6 +219,11 @@ export const ProfileMore = (props: Props) => {
         <EditorViewer
           open={true}
           title={t(globalTitles[id])}
+          description={
+            <EnhanceHint
+              stage={id === 'Merge' ? 'globalMerge' : 'globalScript'}
+            />
+          }
           value={document.value}
           language={id === 'Merge' ? 'yaml' : 'javascript'}
           path={`profile-more:${id}.${id === 'Merge' ? 'yaml' : 'js'}`}

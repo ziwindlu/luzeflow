@@ -56,7 +56,7 @@ def prepare(fork):
                 continue
             fetch_geodata(work / name, digest)
         for name in DNS_SCRIPTS:
-            source = fork / "scripts" / name
+            source = fork / "scripts/macos" / name
             if source.is_symlink() or not source.is_file() or not source.stat().st_size:
                 raise ValueError(f"missing DNS script in the fork: {source}")
             shutil.copyfile(source, work / name)
@@ -74,7 +74,7 @@ def verify_bundle(fork, resources):
     for name in DNS_SCRIPTS:
         bundled = resources / name
         if bundled.is_symlink() or not bundled.is_file() or not bundled.stat().st_size \
-                or not filecmp.cmp(fork / "scripts" / name, bundled, shallow=False):
+                or not filecmp.cmp(fork / "scripts/macos" / name, bundled, shallow=False):
             raise ValueError(f"incorrect bundled DNS script: {name}")
 
 

@@ -1,84 +1,16 @@
-export interface ProxyViewV1 {
-  schemaVersion: 1
-  orderSource: 'runtime' | 'fallback'
-  providerState: 'ready' | 'unavailable'
-  global: ProxyGroupView | null
-  direct: string | null
-  groups: ProxyGroupView[]
-  records: Record<string, ProxyNodeView>
-  standalone: string[]
-  providers: ProxyProviderView[]
-}
-
-interface ProxyCapabilities {
-  udp: boolean
-  xudp: boolean
-  tfo: boolean
-  mptcp: boolean
-  smux: boolean
-}
-
-interface DelayHistory {
-  time: string
-  delay: number
-}
-
-export interface ProxyGroupView extends ProxyCapabilities {
-  name: string
-  type: string
-  alive: boolean
-  now?: string
-  fixed?: string
-  hidden?: boolean
-  icon?: string
-  testUrl?: string
-  history: DelayHistory[]
-  members: ProxyMemberRef[]
-}
-
-export interface ProxyNodeView extends ProxyCapabilities {
-  recordId: string
-  name: string
-  type: string
-  alive: boolean
-  history: DelayHistory[]
-  id?: string
-  hidden?: boolean
-  icon?: string
-  testUrl?: string
-  source:
-    | { kind: 'core'; proxyName: string }
-    | { kind: 'provider'; providerName: string; proxyName: string }
-}
-
-type ProxyMemberUnresolvedReason =
-  | 'missing'
-  | 'ambiguous'
-  | 'provider-unavailable'
-
-export type ProxyMemberRef =
-  | { kind: 'group'; name: string }
-  | { kind: 'node'; name: string; recordId: string }
-  | {
-      kind: 'unresolved'
-      name: string
-      reason: ProxyMemberUnresolvedReason
-    }
-
-interface ProxyProviderView {
-  name: string
-  vehicleType: 'HTTP' | 'File' | 'Inline'
-  updatedAt?: string
-  subscriptionInfo?: ProxySubscriptionInfo
-  proxyRecordIds: string[]
-}
-
-interface ProxySubscriptionInfo {
-  upload: number
-  download: number
-  total: number
-  expire: number
-}
+import type {
+  ProxyChain_Serialize as SavedChain,
+  ProxyViewV1_Serialize as ProxyViewV1,
+  ProxyGroupView_Serialize as ProxyGroupView,
+  ProxyNodeView_Serialize as ProxyNodeView,
+  ProxyMemberRef,
+} from '@/services/bindings'
+export type {
+  ProxyViewV1_Serialize as ProxyViewV1,
+  ProxyGroupView_Serialize as ProxyGroupView,
+  ProxyNodeView_Serialize as ProxyNodeView,
+  ProxyMemberRef,
+} from '@/services/bindings'
 
 export type ResolvedProxyMember =
   | {
@@ -100,11 +32,6 @@ export type InteractableProxyMember = Exclude<
   ResolvedProxyMember,
   { kind: 'unresolved' }
 >
-
-export interface ProxyNodeBinding {
-  name: string
-  source?: ProxyNodeView['source']
-}
 
 export type ProxyMemberOccurrenceBinding =
   | { kind: 'group'; name: string; occurrence: number }
@@ -128,15 +55,36 @@ const findGroup = (view: ProxyViewV1, name: string) =>
     ? view.global
     : view.groups.find((group) => group.name === name)
 
-export function resolveMember(
+const GROUP_INDEX_LOOKUPS = 16
+
+export function createMemberResolver(view: ProxyViewV1) {
+  let groupLookups = 0
+  let index: Map<string, ProxyGroupView> | undefined
+  return (member: ProxyMemberRef) => {
+    if (member.kind === 'group' && ++groupLookups === GROUP_INDEX_LOOKUPS) {
+      index = new Map()
+      for (const group of view.groups) {
+        if (!index.has(group.name)) index.set(group.name, group)
+      }
+      if (view.global) index.set(view.global.name, view.global)
+    }
+    return resolveWithIndex(view, member, index)
+  }
+}
+
+export const resolveMember = (view: ProxyViewV1, member: ProxyMemberRef) =>
+  resolveWithIndex(view, member)
+
+function resolveWithIndex(
   view: ProxyViewV1,
   member: ProxyMemberRef,
+  index?: ReadonlyMap<string, ProxyGroupView>,
 ): ResolvedProxyMember {
   if (member.kind === 'unresolved') {
     return { kind: 'unresolved', ref: member }
   }
   if (member.kind === 'group') {
-    const group = findGroup(view, member.name)
+    const group = index ? index.get(member.name) : findGroup(view, member.name)
     if (!group) throw new Error('Proxy view group not found: ' + member.name)
     return { kind: 'group', ref: member, group }
   }
@@ -147,6 +95,19 @@ export function resolveMember(
   }
   return { kind: 'node', ref: member, node }
 }
+
+export const chainDraftKey = (uid: string, group: string, saved?: SavedChain) =>
+  `proxy-chain-draft:${JSON.stringify(saved ? [uid, group, saved.name] : [uid, group])}`
+
+export const isChainNodeName = (name: string) => name.startsWith('🔗\u2009')
+
+export const isChainActive = (
+  group: ProxyGroupView | undefined,
+  chain: SavedChain,
+) => group?.now === chain.name
+
+export const isIdleChain = (member: ResolvedProxyMember) =>
+  member.kind === 'node' && member.node.type === 'Chain'
 
 export const isInteractableMember = (
   member: ResolvedProxyMember,
@@ -165,8 +126,9 @@ export function findCurrentGroupMember(
 ): InteractableProxyMemberOccurrence | undefined {
   if (!group.now) return undefined
 
+  const resolve = createMemberResolver(view)
   for (const [memberIndex, memberRef] of group.members.entries()) {
-    const member = resolveMember(view, memberRef)
+    const member = resolve(memberRef)
     if (isInteractableMember(member) && member.ref.name === group.now) {
       return { memberIndex, member }
     }
@@ -185,42 +147,64 @@ const resolveStandaloneNodes = (view: ProxyViewV1) =>
     return node
   })
 
+export function hasDialerChain(
+  view: ProxyViewV1,
+  exit: ProxyNodeView,
+  nodes: string[],
+) {
+  let previous = exit.dialerProxy
+  if (nodes.length > 2) {
+    const hops = new Map(
+      resolveStandaloneNodes(view).map((node) => [node.name, node]),
+    )
+    for (let index = nodes.length - 2; index > 0; index--) {
+      if (previous !== `${exit.name} · ${index}`) return false
+      previous = hops.get(previous)?.dialerProxy
+    }
+  }
+  return previous === nodes[0]
+}
+
 const selectRuntimeStandaloneNodes = (
   view: ProxyViewV1,
   runtimeProxies: unknown,
 ) => {
-  const runtimeProxyNames = new Set(
-    (Array.isArray(runtimeProxies) ? runtimeProxies : []).flatMap((proxy) => {
+  const coreNodes = new Map(
+    resolveStandaloneNodes(view).flatMap((node) =>
+      node.source.kind === 'core' ? [[node.source.proxyName, node]] : [],
+    ),
+  )
+  return (Array.isArray(runtimeProxies) ? runtimeProxies : []).flatMap(
+    (proxy) => {
       const name =
         typeof proxy === 'object' && proxy !== null && 'name' in proxy
           ? proxy.name
           : undefined
-      return typeof name === 'string' && name.length > 0 ? [name] : []
-    }),
-  )
-  return resolveStandaloneNodes(view).filter(
-    (node) =>
-      node.source.kind === 'core' &&
-      runtimeProxyNames.has(node.source.proxyName),
+      const node = typeof name === 'string' ? coreNodes.get(name) : undefined
+      return node && !isChainNodeName(node.name) ? [node] : []
+    },
   )
 }
 
-export const selectGlobalChainNodes = (
-  view: ProxyViewV1,
-  runtimeProxies: unknown,
-) =>
-  view.global === null ? [] : selectRuntimeStandaloneNodes(view, runtimeProxies)
-
-export const selectRuleChainMembers = (
+export const selectChainMembers = (
   view: ProxyViewV1,
   groupName: string,
+  runtimeProxies: unknown,
 ): Array<{ memberIndex: number; member: ResolvedProxyMember }> => {
-  const group = view.groups.find(({ name }) => name === groupName)
+  const group = findGroup(view, groupName)
   if (!group) return []
 
+  const candidates = new Set(
+    selectRuntimeStandaloneNodes(view, runtimeProxies).map(
+      (node) => node.recordId,
+    ),
+  )
+  const resolve = createMemberResolver(view)
   return group.members.flatMap((memberRef, memberIndex) => {
-    const member = resolveMember(view, memberRef)
-    return member.kind === 'group' ? [] : [{ memberIndex, member }]
+    const member = resolve(memberRef)
+    return member.kind === 'node' && candidates.has(member.node.recordId)
+      ? [{ memberIndex, member }]
+      : []
   })
 }
 
@@ -286,17 +270,4 @@ export function rebindMemberOccurrence(
   }
 
   return undefined
-}
-
-export function rebindNode(
-  candidates: readonly ProxyNodeView[],
-  binding: ProxyNodeBinding,
-) {
-  const matches = candidates.filter(
-    (node) =>
-      node.name === binding.name &&
-      (binding.source === undefined || sameSource(node.source, binding.source)),
-  )
-  const unique = new Map(matches.map((node) => [node.recordId, node]))
-  return unique.size === 1 ? unique.values().next().value : undefined
 }

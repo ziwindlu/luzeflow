@@ -1,5 +1,5 @@
 import { fetchCacheData, setCacheData, useQuery } from '@/services/query-client'
-import { checkUpdateSafe, hasUpdateChannel } from '@/services/update'
+import { checkForUpdate, hasUpdateChannel } from '@/services/update'
 
 import { useVerge } from './use-verge'
 
@@ -15,7 +15,7 @@ export const readLastCheckTime = (): number | null => {
 export const updateLastCheckTime = (timestamp?: number): number => {
   const now = timestamp ?? Date.now()
   localStorage.setItem(LAST_CHECK_KEY, now.toString())
-  setCacheData([LAST_CHECK_KEY], now)
+  setCacheData([LAST_CHECK_KEY], now).catch(console.error)
   return now
 }
 
@@ -26,7 +26,7 @@ export const useUpdate = (enabled: boolean = true) => {
   const shouldCheck = hasUpdateChannel && enabled && auto_check_update !== false
 
   const fetchUpdate = async () => {
-    const result = await checkUpdateSafe()
+    const result = await checkForUpdate()
     updateLastCheckTime()
     return result
   }

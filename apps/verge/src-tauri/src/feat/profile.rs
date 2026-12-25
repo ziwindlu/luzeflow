@@ -1,14 +1,21 @@
+use super::proxy_chain::{self, ChainAction};
+use crate::core::notify::{Refresh, announce};
 use crate::{
     cmd,
-    config::{Config, PrfItem, PrfOption, profiles::profiles_update_item_safe},
-    core::{CoreManager, handle, tray, validate::ValidationOutcome},
-    utils::help::{mask_err, mask_url},
+    config::{
+        Config,
+        profiles::{self, PROFILE_WRITE_LOCK},
+    },
+    core::{handle, tray},
+    process::AsyncHandler,
 };
-use anyhow::{Result, bail};
-use clash_verge_logging::{Type, logging, logging_error};
-use smartstring::alias::String;
+use anyhow::Result;
+use clash_verge_logging::{Type, logging};
+use clash_verge_proxy_view::parent_selector;
+use std::collections::{HashMap, HashSet};
+use tauri_plugin_mihomo::models::{Proxy, ProxyType, Rule};
+use tristr::alias::String;
 
-/// Toggle proxy profile
 pub async fn toggle_proxy_profile(profile_index: String) {
     if let Err(err) = cmd::patch_profiles_config_by_profile_index(profile_index.clone()).await {
         logging!(
@@ -19,219 +26,219 @@ pub async fn toggle_proxy_profile(profile_index: String) {
     }
 }
 
-/// Tell the profile which node this group is on now.
-///
-/// The core is already switched by the time this runs, so failing to record is not a reason to
-/// report the switch as failed — but it is worth a log line, because what the profile holds is
-/// what gets re-applied the next time a core starts.
-async fn record_switched_node(group_name: &str, proxy_name: &str) {
-    if let Err(error) = crate::config::profiles::record_selected_node(group_name, proxy_name).await {
+/// Whether rule traffic passes through `group_name`, following each group's current selection.
+fn rules_reach(groups: &[Proxy], rules: &[Rule], group_name: &str) -> bool {
+    let by_name: HashMap<&str, &Proxy> = groups.iter().map(|group| (group.name.as_str(), group)).collect();
+    let mut seen = HashSet::new();
+    rules.iter().any(|rule| {
+        let mut hop = by_name.get(rule.proxy.as_str()).copied();
+        while let Some(group) = hop.filter(|group| seen.insert(group.name.as_str())) {
+            if group.name == group_name {
+                return true;
+            }
+            hop = group.now.as_deref().and_then(|now| by_name.get(now).copied());
+        }
+        false
+    })
+}
+
+async fn selector_to_follow(group_name: &str) -> Option<std::string::String> {
+    if !Config::verge()
+        .await
+        .data_arc()
+        .auto_switch_selector_group
+        .unwrap_or(true)
+    {
+        return None;
+    }
+    if Config::clash()
+        .await
+        .data_arc()
+        .get_mode()
+        .is_some_and(|mode| mode != "rule")
+    {
+        return None;
+    }
+    let selector = {
+        let runtime = Config::runtime().await.latest_arc();
+        parent_selector(runtime.config.as_ref()?, group_name)?.to_owned()
+    };
+
+    let mihomo = handle::Handle::mihomo();
+    let groups = mihomo.get_groups().await.ok()?.proxies;
+    let current = groups.iter().find(|group| group.name == selector)?;
+    // The runtime config can lag the core, which alone knows what this group is now.
+    if current.proxy_type != ProxyType::Selector {
+        return None;
+    }
+    if current.now.as_deref() == Some(group_name)
+        || rules_reach(&groups, &mihomo.get_rules().await.ok()?.rules, group_name)
+    {
+        return None;
+    }
+    Some(selector)
+}
+
+#[derive(Default)]
+pub(super) struct ProxySwitch {
+    pub reloaded: bool,
+    pub stale_proxies: Vec<(std::string::String, std::string::String)>,
+    pub deleted: Vec<String>,
+}
+
+async fn apply_proxy_selection(
+    group_name: &str,
+    proxy_name: &str,
+    unfix: bool,
+    parent: Option<&str>,
+) -> Result<ProxySwitch> {
+    if let Some((uid, action)) = proxy_chain::chain_selection(group_name, proxy_name, unfix).await {
+        return proxy_chain::apply_proxy_chain(&uid, &[group_name.into()], action, parent).await;
+    }
+    let mihomo = handle::Handle::mihomo();
+    let mut change = ProxySwitch::default();
+    if Config::verge().await.data_arc().auto_close_connection.unwrap_or(false) {
+        match mihomo.get_proxy_by_name(group_name).await {
+            Ok(group) => {
+                if let Some(now) = group.now.filter(|name| !name.is_empty()) {
+                    change.stale_proxies.push((group_name.to_owned(), now));
+                }
+            }
+            Err(err) => logging!(
+                warn,
+                Type::Core,
+                "Failed to read previous proxy selection for {group_name}: {err}"
+            ),
+        }
+    }
+    if unfix {
+        mihomo.unfixed_proxy(group_name).await?;
+    } else {
+        mihomo.select_node_for_group(group_name, proxy_name).await?;
+    }
+
+    let save_result = if unfix {
+        profiles::forget_selected_node(group_name).await
+    } else {
+        profiles::record_selected_node(group_name, proxy_name).await
+    };
+    // The core selection is already applied; persistence failure must not report it as failed.
+    if let Err(error) = save_result {
         logging!(
             warn,
             Type::Config,
-            "切换代理成功但未能记录到配置: {} -> {}, 错误: {error:#}",
-            group_name,
-            proxy_name
+            "Failed to persist proxy selection for {group_name}: {error:#}"
         );
     }
+    Ok(change)
 }
 
-pub async fn switch_proxy_node(group_name: &str, proxy_name: &str) {
-    match handle::Handle::mihomo()
-        .select_node_for_group(group_name, proxy_name)
-        .await
-    {
-        Ok(_) => {
-            record_switched_node(group_name, proxy_name).await;
-            handle::Handle::refresh_proxy_config();
-            let _ = tray::Tray::global().update_menu().await;
-            return;
-        }
-        Err(err) => {
-            logging!(error, Type::Tray, "切换代理失败: {err:?}");
-        }
-    }
-
-    match handle::Handle::mihomo()
-        .select_node_for_group(group_name, proxy_name)
-        .await
-    {
-        Ok(_) => {
-            logging!(info, Type::Tray, "代理切换回退成功: {} -> {}", group_name, proxy_name);
-            record_switched_node(group_name, proxy_name).await;
-            let _ = tray::Tray::global().update_menu().await;
-        }
-        Err(err) => {
-            logging!(error, Type::Tray, "代理切换最终失败: {err:?}");
-        }
-    }
-}
-
-async fn should_update_profile(uid: &String, ignore_auto_update: bool) -> Result<Option<(String, Option<PrfOption>)>> {
-    let profiles = Config::profiles().await;
-    let profiles = profiles.latest_arc();
-    let item = profiles.get_item(uid)?;
-    let is_remote = item.itype.as_ref().is_some_and(|s| s == "remote");
-
-    if !is_remote {
-        logging!(info, Type::Config, "[订阅更新] 不是远程订阅，跳过更新");
-        Ok(None)
-    } else if item.url.is_none() {
-        logging!(warn, Type::Config, "[订阅更新] 缺少URL，无法更新");
-        bail!("failed to get the profile item url");
-    } else if !ignore_auto_update && !item.option.as_ref().and_then(|o| o.allow_auto_update).unwrap_or(true) {
-        logging!(info, Type::Config, "[订阅更新] 禁止自动更新，跳过更新");
-        Ok(None)
+pub async fn switch_proxy_node(group_name: &str, proxy_name: &str, unfix: bool) -> Result<()> {
+    let write = PROFILE_WRITE_LOCK.lock().await;
+    let parent = if unfix {
+        None
     } else {
-        logging!(
-            info,
-            Type::Config,
-            "[订阅更新] 远程订阅，URL: {}",
-            mask_url(
-                item.url
-                    .as_ref()
-                    .ok_or_else(|| anyhow::anyhow!("Profile URL is None"))?
-            )
-        );
-        Ok(Some((
-            item.url.clone().ok_or_else(|| anyhow::anyhow!("Profile URL is None"))?,
-            item.option.clone(),
-        )))
-    }
-}
-
-#[tracing::instrument(skip_all, level = "info", fields(uid = %uid, strategy = tracing::field::Empty))]
-async fn perform_profile_update(
-    uid: &String,
-    url: &String,
-    opt: Option<&PrfOption>,
-    option: Option<&PrfOption>,
-    is_mannual_trigger: bool,
-) -> Result<()> {
-    let mut merged_opt = PrfOption::merge(opt, option);
-    let profiles = Config::profiles().await;
-    let profiles_arc = profiles.latest_arc();
-    let profile_name = profiles_arc
-        .get_item(uid)
-        .ok()
-        .and_then(|item| item.name.clone())
-        .unwrap_or_else(|| String::from("UnKnown Profile"));
-
-    match PrfItem::from_url(url, None, None, merged_opt.as_ref()).await {
-        Ok(mut item) => {
-            logging!(info, Type::Config, "[订阅更新] 更新订阅配置成功");
-            profiles_update_item_safe(uid, &mut item).await?;
-            return Ok(());
-        }
-        Err(err) => {
-            logging!(
-                warn,
-                Type::Config,
-                "[订阅更新] 直接更新失败: {}，尝试使用Clash代理更新",
-                mask_err(&format!("{err:#}"))
-            );
-        }
-    }
-
-    merged_opt.get_or_insert_with(PrfOption::default).self_proxy = Some(true);
-    merged_opt.get_or_insert_with(PrfOption::default).with_proxy = Some(false);
-
-    match PrfItem::from_url(url, None, None, merged_opt.as_ref()).await {
-        Ok(mut item) => {
-            logging!(info, Type::Config, "[订阅更新] 使用 Clash代理 更新订阅配置成功");
-            profiles_update_item_safe(uid, &mut item).await?;
-            handle::Handle::notice_message("update_with_clash_proxy", profile_name);
-            return Ok(());
-        }
-        Err(err) => {
-            logging!(
-                warn,
-                Type::Config,
-                "[订阅更新] Clash代理更新失败: {}，尝试使用系统代理更新",
-                mask_err(&format!("{err:#}"))
-            );
-        }
-    }
-
-    merged_opt.get_or_insert_with(PrfOption::default).self_proxy = Some(false);
-    merged_opt.get_or_insert_with(PrfOption::default).with_proxy = Some(true);
-
-    let last_err = match PrfItem::from_url(url, None, None, merged_opt.as_ref()).await {
-        Ok(mut item) => {
-            logging!(info, Type::Config, "[订阅更新] 使用 系统代理 更新订阅配置成功");
-            profiles_update_item_safe(uid, &mut item).await?;
-            handle::Handle::notice_message("update_with_clash_proxy", profile_name);
-            return Ok(());
-        }
-        Err(err) => {
-            logging!(
-                warn,
-                Type::Config,
-                "[订阅更新] 系统代理更新失败: {}，所有重试均已失败",
-                mask_err(&format!("{err:#}"))
-            );
-            err
-        }
+        selector_to_follow(group_name).await
     };
-
-    let last_err = mask_err(&last_err.to_string());
-    if is_mannual_trigger {
-        handle::Handle::notice_message("update_failed_even_with_clash", format!("{profile_name} - {last_err}"));
-    }
-    bail!(last_err)
-}
-
-#[tracing::instrument(skip_all, level = "info", fields(uid = %uid, manual = is_mannual_trigger))]
-pub async fn update_profile(uid: &String, option: Option<&PrfOption>, is_mannual_trigger: bool) -> Result<()> {
-    let url_opt = should_update_profile(uid, is_mannual_trigger).await?;
-
-    let profile_persisted = match url_opt {
-        Some((url, opt)) => {
-            perform_profile_update(uid, &url, opt.as_ref(), option, is_mannual_trigger).await?;
-            true
-        }
-        None => false,
-    };
-    let profiles = Config::profiles().await;
-    let is_current = profiles.latest_arc().current.as_ref() == Some(uid);
-    let should_refresh = is_current || (!profile_persisted && is_mannual_trigger);
-
-    if should_refresh {
-        logging!(debug, Type::Config, "[订阅更新] 更新内核配置");
-        match CoreManager::global().update_config_with_force(is_mannual_trigger).await {
-            Ok(outcome) if outcome.is_valid() => {
-                logging_error!(Type::Config, Config::sync_dns_override().await);
-                handle::Handle::refresh_clash();
+    let mut change = apply_proxy_selection(group_name, proxy_name, unfix, parent.as_deref()).await?;
+    // A chain reload includes its parent in the same profile transaction.
+    if !change.reloaded
+        && let Some(selector) = parent
+    {
+        match apply_proxy_selection(&selector, group_name, false, None).await {
+            Ok(followed) => {
+                change.reloaded = followed.reloaded;
+                change.stale_proxies.extend(followed.stale_proxies);
             }
-            Ok(outcome @ (ValidationOutcome::Skipped { .. } | ValidationOutcome::Busy)) if !is_mannual_trigger => {
-                logging!(info, Type::Config, "[订阅更新] 本次配置刷新已跳过: {}", outcome);
-            }
-            result => {
-                let message = match result {
-                    Ok(outcome) => outcome.to_string(),
-                    Err(err) => err.to_string(),
-                };
-                let message = mask_err(&message);
-                let message = if profile_persisted {
-                    format!("订阅已保存，但未能确认已应用到内核: {message}")
-                } else {
-                    message
-                };
-                logging!(error, Type::Config, "[订阅更新] 更新失败: {}", message);
-                handle::Handle::notice_message("update_failed", &message);
-                bail!(message);
-            }
+            Err(err) => logging!(warn, Type::Core, "Failed to point {selector} at {group_name}: {err:#}"),
         }
     }
-
+    drop(write);
+    finish_proxy_switch(change.stale_proxies, change.reloaded).await;
     Ok(())
 }
 
-/// 增强配置
-pub async fn enhance_profiles() -> Result<ValidationOutcome> {
-    let outcome = CoreManager::global().update_config_forced().await?;
-    if outcome.is_valid() {
-        logging_error!(Type::Config, Config::sync_dns_override().await);
+pub async fn set_proxy_chain(uid: &str, groups: &[String], action: ChainAction) -> Result<Vec<String>> {
+    let write = PROFILE_WRITE_LOCK.lock().await;
+    let parent = match (&action, groups) {
+        (ChainAction::Connect(_), [group]) => selector_to_follow(group).await,
+        _ => None,
+    };
+    let change = proxy_chain::apply_proxy_chain(uid, groups, action, parent.as_deref()).await?;
+    drop(write);
+    let deleted = change.deleted;
+    finish_proxy_switch(change.stale_proxies, change.reloaded).await;
+    Ok(deleted)
+}
+
+async fn finish_proxy_switch(stale_proxies: Vec<(std::string::String, std::string::String)>, reloaded: bool) {
+    if !reloaded {
+        announce(Refresh::Proxies);
     }
-    Ok(outcome)
+    if !stale_proxies.is_empty() && Config::verge().await.data_arc().auto_close_connection.unwrap_or(false) {
+        let mihomo = handle::Handle::mihomo();
+        AsyncHandler::spawn(move || async move {
+            let connections = match mihomo.get_connections().await {
+                Ok(connections) => connections,
+                Err(err) => {
+                    logging!(
+                        warn,
+                        Type::Core,
+                        "Failed to read connections after switching proxy: {err}"
+                    );
+                    return;
+                }
+            };
+            futures::future::join_all(
+                connections
+                    .connections
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|connection| {
+                        stale_proxies
+                            .iter()
+                            .any(|(group, node)| connection.chains.contains(group) && connection.chains.contains(node))
+                    })
+                    .map(|connection| async move {
+                        if let Err(err) = mihomo.close_connection(&connection.id).await {
+                            logging!(
+                                warn,
+                                Type::Core,
+                                "Failed to close connection {} after switching proxy: {err}",
+                                connection.id
+                            );
+                        }
+                    }),
+            )
+            .await;
+        });
+    }
+    if !reloaded && let Err(err) = tray::Tray::global().update_menu().await {
+        logging!(
+            warn,
+            Type::Tray,
+            "Failed to refresh tray after switching proxy: {err:#}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rules_reach_the_groups_on_their_current_path() -> Result<()> {
+        let groups: Vec<Proxy> = serde_yaml_ng::from_str(
+            "
+- { name: Proxy, type: Selector, now: Auto }
+- { name: Auto, type: URLTest, now: Node }
+- { name: Spare, type: Selector, now: Node }
+",
+        )?;
+        let rules: Vec<Rule> = serde_yaml_ng::from_str("[{ proxy: DIRECT }, { proxy: Proxy }]")?;
+
+        assert!(rules_reach(&groups, &rules, "Auto"));
+        assert!(!rules_reach(&groups, &rules, "Spare"));
+        Ok(())
+    }
 }

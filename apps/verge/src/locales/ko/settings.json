@@ -113,6 +113,8 @@
           "updateGeoData": "GeoData 업데이트",
           "tunnels": {
             "title": "터널 관리",
+            "forwarding": "Port forwarding",
+            "description": "Forward a local TCP or UDP port to a specific host and port.",
             "localAddr": "로컬 수신 주소",
             "localPort": "로컬 수신 포트",
             "targetAddr": "대상 주소",
@@ -241,8 +243,8 @@
           "navIcon": "내비게이션 아이콘",
           "collapseNavBar": "내비게이션 바 접기",
           "trayIcon": "트레이 아이콘",
-          "proxyGroupsDisplayMode": "Proxy Groups Display Mode",
-          "showOutboundModesInline": "Show Outbound Modes Inline",
+          "proxyGroupsDisplayMode": "프록시 그룹 표시 방식",
+          "showOutboundModesInline": "아웃바운드 모드를 한 줄에 표시",
           "commonTrayIcon": "공용 트레이 아이콘",
           "systemProxyTrayIcon": "시스템 프록시 트레이 아이콘",
           "tunTrayIcon": "TUN 트레이 아이콘",
@@ -267,9 +269,9 @@
             "bottomRight": "오른쪽 하단"
           },
           "proxyGroupsDisplayMode": {
-            "default": "Default",
-            "inline": "Inline",
-            "disable": "Disable"
+            "default": "기본",
+            "inline": "한 줄",
+            "disable": "사용 안 함"
           }
         }
       }
@@ -289,7 +291,10 @@
         "random": "임의 포트"
       },
       "messages": {
-        "portInUse": "Port {{port}} is already in use",
+        "portInUse": "{{port}} 포트는 이미 사용 중입니다",
+        "runningPort": "현재 사용 중인 포트: {{port}}",
+        "duplicatePort": "활성화된 리스너는 서로 다른 포트를 사용해야 합니다",
+        "invalidPort": "1에서 65535 사이의 포트 번호를 입력하세요",
         "saved": "포트 설정이 저장되었습니다",
         "saveFailed": "포트 설정 저장에 실패했습니다",
         "automaticFallback": "포트 {{oldPort}}이(가) 사용 중이어서 이번 실행은 {{newPort}}을(를) 사용합니다. 설정은 변경되지 않았으며 다음 시작 시 {{oldPort}}을(를) 다시 시도합니다.",
@@ -302,6 +307,11 @@
       "variants": {
         "release": "안정 버전",
         "alpha": "알파 버전"
+      },
+      "download": {
+        "title": "코어 다운로드",
+        "message": "{{name}} 코어는 앱에 포함되어 있지 않아 사용하려면 다운로드해야 합니다.",
+        "confirm": "다운로드"
       }
     },
     "liteMode": {
@@ -337,7 +347,7 @@
         "deleteBackup": "백업 삭제",
         "restore": "복원",
         "restoreBackup": "백업 복원",
-        "viewHistory": "View history"
+        "viewHistory": "기록 보기"
       },
       "fields": {
         "webdavUrl": "WebDAV 서버 URL",
@@ -360,38 +370,38 @@
         "localBackupExportFailed": "로컬 백업 내보내기 실패",
         "localBackupImported": "로컬 백업을 가져왔습니다",
         "localBackupImportFailed": "로컬 백업 가져오기 실패: {{error}}",
-        "webdavRefreshSuccess": "WebDAV refresh succeeded",
-        "webdavRefreshFailed": "WebDAV refresh failed: {{error}}",
+        "webdavRefreshSuccess": "WebDAV 새로고침 성공",
+        "webdavRefreshFailed": "WebDAV 새로고침 실패: {{error}}",
         "confirmDelete": "이 백업 파일을 삭제하시겠습니까?",
         "confirmRestore": "이 백업 파일을 복원하시겠습니까?"
       },
       "auto": {
-        "title": "Automatic backup",
-        "scheduleLabel": "Enable scheduled backup",
-        "scheduleHelper": "Create local backups in the background at the configured interval.",
-        "intervalLabel": "Backup frequency",
-        "changeLabel": "Backup on critical changes",
-        "changeHelper": "Automatically backup when Global Extend Config/Script changes.",
+        "title": "자동 백업",
+        "scheduleLabel": "정기 백업 사용",
+        "scheduleHelper": "설정한 간격마다 백그라운드에서 로컬 백업을 만듭니다.",
+        "intervalLabel": "백업 주기",
+        "changeLabel": "중요한 변경 시 백업",
+        "changeHelper": "전역 확장 구성이나 전역 확장 스크립트가 바뀌면 자동으로 백업합니다.",
         "options": {
-          "hours": "Every {{n}} hours",
-          "days": "Every {{n}} days"
+          "hours": "{{n}}시간마다",
+          "days": "{{n}}일마다"
         }
       },
       "manual": {
-        "title": "Manual backup",
-        "local": "Creates a snapshot on this device, stored under the app data directory.",
-        "webdav": "Upload a snapshot to your WebDAV server once credentials are set.",
-        "configureWebdav": "Configure WebDAV"
+        "title": "수동 백업",
+        "local": "이 기기에 스냅샷을 만들어 앱 데이터 폴더에 저장합니다.",
+        "webdav": "자격 증명을 설정하면 WebDAV 서버에 스냅샷을 올립니다.",
+        "configureWebdav": "WebDAV 설정"
       },
       "history": {
-        "title": "Backup history",
-        "summary": "{{count}} backups • latest {{recent}}",
-        "empty": "No backups available",
+        "title": "백업 기록",
+        "summary": "백업 {{count}}개 • 최근 {{recent}}",
+        "empty": "백업이 없습니다",
         "unknownPlatform": "알 수 없음",
         "unknownTime": "시간 정보 없음"
       },
       "webdav": {
-        "title": "WebDAV settings"
+        "title": "WebDAV 설정"
       },
       "table": {
         "filename": "파일명",
@@ -408,6 +418,7 @@
         "appLogMaxSize": "앱 로그 최대 크기",
         "appLogMaxCount": "앱 로그 최대 개수",
         "autoCloseConnections": "연결 자동 종료",
+        "autoSwitchSelectorGroup": "노드 선택 시 그룹 연동",
         "autoCheckUpdate": "업데이트 자동 확인",
         "enableBuiltinEnhanced": "내장 향상 기능 사용",
         "proxyLayoutColumns": "프록시 레이아웃 열 수",
@@ -419,6 +430,7 @@
       },
       "tooltips": {
         "autoCloseConnections": "프록시 그룹 선택 또는 프록시 모드 변경 시 기존 연결을 종료합니다",
+        "autoSwitchSelectorGroup": "규칙 모드에서 규칙 트래픽이 지나지 않는 그룹의 노드를 선택하면 해당 그룹을 포함하는 첫 번째 select 그룹도 그 그룹으로 전환합니다",
         "enableBuiltinEnhanced": "구성 파일에 대한 호환성 처리를 수행합니다",
         "autoDelayDetection": "백그라운드에서 현재 노드의 지연을 주기적으로 검사합니다",
         "defaultLatencyTest": "HTTP 클라이언트 요청 테스트에만 사용되며 구성 파일에는 영향을 주지 않습니다"
@@ -440,7 +452,6 @@
         "update": "업데이트"
       },
       "messages": {
-        "breakChangeError": "이 버전은 메이저 업데이트로 앱 내 업데이트를 지원하지 않습니다. 프로그램을 제거한 뒤 새 버전을 수동으로 설치하세요",
         "available": "새 버전을 사용할 수 있습니다"
       },
       "alerts": {
@@ -459,7 +470,7 @@
       "fields": {
         "enableStatus": "활성 상태:",
         "serverAddr": "서버 주소: ",
-        "pacUrl": "PAC URL: ",
+        "pacUrl": "PAC 주소: ",
         "proxyHost": "프록시 호스트",
         "usePacMode": "PAC 모드 사용",
         "proxyGuard": "프록시 가드",
@@ -482,6 +493,56 @@
         "editPac": "PAC 편집"
       }
     },
+    "tailscale": {
+      "title": "Tailscale",
+      "description": "Connect to a private network or use an exit node.",
+      "routing": {
+        "title": "How is traffic routed?",
+        "order": "Only traffic reaching Mihomo is affected. In Rule mode, your prepended rules take priority, then the first matching row below applies.",
+        "devices": "Tailscale device IPs\ne.g. 100.90.8.20",
+        "domains": "Configured MagicDNS names",
+        "networks": "Added IPs and subnets",
+        "other": "Other traffic",
+        "matched": "Matches an existing rule",
+        "original": "Existing rules\nDirect, proxy or block",
+        "lan": "Local network",
+        "exit": "Tailscale exit node",
+        "skip": "This skips subscription rules, including blocks.",
+        "offline": "If Tailscale is unavailable, traffic sent to it fails without switching to a regular proxy or direct connection.",
+        "disabled": "With Tailscale off, your existing rules apply. By default, enabling it sends only Tailscale device IPs through the private network."
+      },
+      "exitMode": "Exit node",
+      "exitOff": "Off",
+      "exitFallback": "Unmatched traffic only",
+      "exitAll": "All traffic",
+      "fallbackHint": "Use the exit node for the final MATCH rule. Earlier rules still apply.",
+      "allHint": "After your prepended rules and private routes, all captured traffic uses the exit node. This skips subscription rules, including blocking rules.",
+      "exitNode": "Exit node IP or auto:any",
+      "exitHint": "Enter an approved exit node’s Tailscale IP or use auto:any for automatic selection.",
+      "allowLan": "Bypass the exit node for local LAN access",
+      "exitFailed": "Could not select this exit node. Check its address and approval in your tailnet.",
+      "exitSelected": "Configured exit node {{node}}. A tailnet connection alone does not verify internet access.",
+      "enable": "Enable private network",
+      "hostname": "Device name",
+      "server": "Control server (optional)",
+      "keyHint": "Leave blank for browser sign-in. The same server and device name reuse the saved identity. Use a new name to register another device.",
+      "defaultRanges": "Route Tailscale device addresses",
+      "suffix": "MagicDNS suffix (optional)",
+      "dnsDisabled": "Mihomo DNS가 꺼져 있습니다. 기기 이름을 확인할 수 없으면 Mihomo DNS를 켜거나 기기 IP를 사용하세요.",
+      "routes": "Additional device or subnet CIDRs",
+      "acceptRoutes": "Accept advertised subnet routes for the listed destinations",
+      "mode": "Private routing requires Rule mode. Global and Direct skip these rules.",
+      "tunHint": "Only traffic captured by Mihomo is routed. Enable TUN for apps and private addresses that bypass the system proxy. If this installs the service, save here again to sign in.",
+      "conflict": "These ranges overlap local interfaces. Check for another VPN or the Tailscale app before continuing.",
+      "override": "Use these routes",
+      "starting": "Configuration saved. Starting Tailscale…",
+      "login": "Sign in to join your private network.",
+      "openLogin": "Sign in with browser",
+      "connected": "Tailscale is connected.",
+      "approval": "Waiting for device approval by the network administrator.",
+      "authorized": "Signed in. Waiting for Tailscale to finish connecting.",
+      "unknown": "Connection unconfirmed. Check the core logs and test a device on your network."
+    },
     "tun": {
       "title": "TUN 모드",
       "fields": {
@@ -492,12 +553,14 @@
         "strictRoute": "엄격 라우팅",
         "autoDetectInterface": "인터페이스 자동 감지",
         "dnsHijack": "DNS 하이재킹",
+        "dnsMode": "DNS 모드",
         "mtu": "MTU",
-        "autoRedirect": "Auto Redirect"
+        "autoRedirect": "자동 리디렉션"
       },
       "tooltips": {
         "dnsHijack": "여러 DNS 서버는 쉼표(,)로 구분하세요",
-        "autoRedirect": "Automatically configures nftables/iptables TCP redirects"
+        "dnsMode": "Auto는 기존 동작을 유지합니다. hijack은 Windows에서 엄격 라우팅 또는 Linux에서 Auto Redirect가 필요합니다",
+        "autoRedirect": "nftables/iptables TCP 리디렉션을 자동으로 구성합니다"
       },
       "messages": {
         "applied": "설정이 적용되었습니다",
@@ -508,14 +571,15 @@
     "dns": {
       "dialog": {
         "title": "DNS 덮어쓰기",
+        "profileScope": "DNS 덮어쓰기 스위치 상태는 프로필별로 저장되며 해당 프로필에만 적용됩니다.",
         "warning": "이 설정에 익숙하지 않다면 수정하지 말고 DNS 덮어쓰기를 비활성화 상태로 유지하세요"
       },
       "protection": {
-        "title": "Enable DNS Overwrite?",
-        "message": "This subscription contains custom DNS settings. DNS Overwrite may replace them, preventing nodes from connecting or some websites from loading. Enable it anyway?",
-        "enableAnyway": "Enable anyway",
-        "keepDisabled": "Keep disabled",
-        "autoDisabled": "DNS Overwrite was disabled to preserve the custom DNS settings in the current subscription."
+        "title": "DNS 덮어쓰기를 켤까요?",
+        "message": "이 구독에는 사용자 지정 DNS 설정이 들어 있습니다. DNS 덮어쓰기를 켜면 이 설정이 바뀌어 노드에 연결되지 않거나 일부 웹사이트가 열리지 않을 수 있습니다. 그래도 켤까요?",
+        "enableAnyway": "그래도 켜기",
+        "keepDisabled": "끈 상태 유지",
+        "autoDisabled": "현재 구독의 사용자 지정 DNS 설정을 지키기 위해 DNS 덮어쓰기를 껐습니다."
       },
       "sections": {
         "general": "DNS 설정",
@@ -558,7 +622,7 @@
           "description": "DNS 서버 해석에 사용되는 기본 DNS 서버"
         },
         "nameserver": {
-          "label": "Nameserver",
+          "label": "네임서버",
           "description": "DNS 서버 목록, 쉼표로 구분"
         },
         "fallback": {
@@ -595,7 +659,7 @@
           "description": "폴백 서버를 사용하는 도메인, 쉼표로 구분"
         },
         "hosts": {
-          "label": "Hosts",
+          "label": "호스트",
           "description": "사용자 정의 도메인→IP 또는 도메인 매핑"
         }
       },
@@ -654,6 +718,7 @@
         "modeUpdateFailed": "프록시 모드를 변경하지 못했습니다",
         "restartFailed": "코어를 재시작하지 못했습니다",
         "startFailed": "코어를 시작하지 못했습니다",
+        "serviceCoreStopped": "서비스에서 실행 중인 코어가 예기치 않게 중지되었습니다",
         "stopFailed": "코어를 중지하지 못했습니다"
       },
       "clashService": {
@@ -661,7 +726,8 @@
         "uninstallFailed": "서비스를 제거하지 못했습니다",
         "reinstallFailed": "서비스를 다시 설치하지 못했습니다",
         "repairFailed": "서비스를 복구하지 못했습니다",
-        "sidecarFailed": "Sidecar로 계속하지 못했습니다"
+        "sidecarFailed": "Sidecar로 계속하지 못했습니다",
+        "coreAlreadyRunning": "코어를 시작할 수 없습니다. 이미 실행 중인 코어 프로세스가 있습니다. 관련 앱이나 남아 있는 프로세스를 종료한 뒤 다시 시도하세요. 문제가 계속되면 컴퓨터를 다시 시작하세요."
       },
       "sysproxy": {
         "privilegeRequired": "시스템 프록시를 설정할 수 없습니다: 권한이 부족하여 macOS가 변경을 거부했습니다. Clash Verge 서비스를 설치하십시오. 관리자라면 시스템 설정 → 개인 정보 보호 및 보안의 고급 옵션에서, 시스템 전체 설정에 관리자 암호를 요구하는 설정을 끌 수도 있습니다.",
@@ -679,10 +745,17 @@
         "alreadyLatestVersion": "이미 최신 코어 버전을 사용 중입니다",
         "changeSuccess": "코어 변경 성공",
         "changeFailed": "코어 변경 실패",
+        "coreFallback": "Mihomo Alpha 코어가 더 이상 앱에 포함되지 않아 Mihomo 코어로 전환되었습니다. 계속 사용하려면 Clash 코어 설정에서 다시 선택하여 다운로드하세요.",
         "geoDataUpdated": "GeoData가 업데이트되었습니다"
       },
       "clashService": {
+        "appDataNotOwned": "서비스가 코어 시작을 거부했습니다. 디스크상의 앱 데이터 폴더 소유자가 현재 계정이 아닙니다(홈 폴더가 외장 드라이브에 있을 때 흔히 발생). 서비스를 복구해도 해결되지 않습니다. 터미널에서 다음 명령을 실행한 후 앱을 다시 시작하세요:",
         "installSuccess": "서비스가 설치되었습니다",
+        "permissionFallback": "{{reason}} 일반 모드(Sidecar)로 전환했습니다. TUN에는 관리자 권한이 필요합니다. 안내에 따라 수정 후 서비스를 다시 설치하거나, 서비스 설치 없이 앱을 관리자 권한으로 실행하세요.",
+        "permissionWritableReason": "일반 계정이 코어 파일이나 상위 폴더를 수정할 수 있어 서비스가 높은 권한으로 실행하는 것을 거부했습니다.",
+        "permissionRejectedReason": "서비스가 코어 파일과 폴더를 높은 권한으로 안전하게 실행할 수 있는지 확인하지 못했습니다.",
+        "permissionRepairGuide": "해결 방법 보기",
+        "sidecarFallback": "서비스가 코어를 시작하지 못해 Sidecar 모드로 계속 실행합니다. 서비스는 여전히 사용할 수 없습니다.",
         "uninstallSuccess": "서비스가 제거되었습니다"
       },
       "updater": {
@@ -700,5 +773,12 @@
       "installing": "서비스 설치 중...",
       "uninstalling": "서비스 제거 중..."
     }
+  },
+  "search": {
+    "placeholder": "설정 검색",
+    "clear": "검색 지우기",
+    "back": "결과로 돌아가기",
+    "results": "검색 결과",
+    "empty": "설정을 찾을 수 없습니다"
   }
 }

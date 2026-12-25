@@ -1,11 +1,8 @@
-//! Adapters between Run State and the real or scripted machine it observes.
-
 use anyhow::{Context as _, Result};
 
 use super::health::{PendingAction, RunState};
 use super::probe::ServiceVersionReply;
 
-/// Everything Run State needs from outside itself.
 pub trait RunStateEnv: Send + Sync + 'static {
     fn probe_service_version(&self) -> impl Future<Output = Result<ServiceVersionReply>> + Send;
 
@@ -14,7 +11,6 @@ pub trait RunStateEnv: Send + Sync + 'static {
 
     fn is_elevated(&self) -> bool;
 
-    /// Keeps the PAC endpoint derived from Running Mode.
     fn set_pac_available(&self, available: bool);
 
     fn publish(&self, state: &RunState);
@@ -28,8 +24,38 @@ pub struct RealEnv;
 impl RunStateEnv for RealEnv {
     async fn probe_service_version(&self) -> Result<ServiceVersionReply> {
         crate::core::service::ensure_compatible_service()?;
+        #[cfg(windows)]
+        if let Some(reason) = tokio::task::spawn_blocking(crate::core::service::service_stop_reason)
+            .await
+            .context("service status probe did not finish")??
+        {
+            anyhow::bail!(reason);
+        }
         let response = clash_verge_service_ipc::get_version().await?;
+        let core = if response.code == 0
+            && response.data.as_ref().is_some_and(|info| {
+                info.supports_client(
+                    clash_verge_service_ipc::ProtocolVersion::current(),
+                    clash_verge_service_ipc::MIN_REQUIRED_SERVICE_REVISION,
+                )
+            }) {
+            let name = format!(
+                "{}{}",
+                crate::config::Config::verge().await.latest_arc().get_valid_clash_core(),
+                std::env::consts::EXE_SUFFIX
+            );
+            let requirements = [clash_verge_service_ipc::CoreRequirement { name, sha256: None }];
+            let status = clash_verge_service_ipc::inspect_installation(&requirements).await?;
+            status
+                .cores
+                .into_iter()
+                .find(|core| core.name == requirements[0].name)
+                .map(|core| core.availability)
+        } else {
+            None
+        };
         Ok(ServiceVersionReply {
+            core,
             code: response.code,
             message: response.message,
             protocol: response.data,
@@ -40,9 +66,17 @@ impl RunStateEnv for RealEnv {
         if crate::core::service::ensure_compatible_service().is_err() {
             return Ok(false);
         }
-        tokio::task::spawn_blocking(crate::core::service::trusted_service_evidence)
+        let registered = tokio::task::spawn_blocking(crate::core::service::trusted_service_evidence)
             .await
-            .context("service registration probe did not finish")?
+            .context("service registration probe did not finish")??;
+        // A helper that outlived its registration is a broken Service, not an absent one.
+        #[cfg(unix)]
+        if !registered && let Err(error) = clash_verge_service_ipc::execution::check_sidecar_available().await {
+            return Ok(error
+                .downcast_ref::<clash_verge_service_ipc::execution::ResidualServiceError>()
+                .is_some());
+        }
+        Ok(registered)
     }
 
     fn is_elevated(&self) -> bool {
@@ -58,9 +92,7 @@ impl RunStateEnv for RealEnv {
 
     fn publish(&self, state: &RunState) {
         // Reconciliation must run before the app handle exists and must not block this transition.
-        crate::process::AsyncHandler::spawn(|| async {
-            crate::feat::reconcile_tun_availability().await;
-        });
+        crate::feat::request_tun_reconciliation();
 
         let Some(app_handle) = crate::APP_HANDLE.get() else {
             return;
@@ -87,7 +119,6 @@ mod fake {
     use super::{PendingAction, RunState, RunStateEnv, ServiceVersionReply};
     use crate::core::manager::RunningMode;
 
-    /// A fail-closed scripted machine that records outbound effects.
     #[derive(Debug)]
     pub struct FakeEnv {
         version_replies: Mutex<Vec<Result<ServiceVersionReply, String>>>,
@@ -124,6 +155,7 @@ mod fake {
         #[must_use]
         pub fn service_ready(self) -> Self {
             self.with_evidence(true).always_replying(Ok(ServiceVersionReply {
+                core: Some(clash_verge_service_ipc::CoreAvailability::Ready),
                 code: 0,
                 message: "ok".to_owned(),
                 protocol: Some(ProtocolInfo::current()),
@@ -133,6 +165,7 @@ mod fake {
         #[must_use]
         pub fn service_version_mismatch(self) -> Self {
             self.with_evidence(true).always_replying(Ok(ServiceVersionReply {
+                core: Some(clash_verge_service_ipc::CoreAvailability::Ready),
                 code: 0,
                 message: "ok".to_owned(),
                 protocol: None,

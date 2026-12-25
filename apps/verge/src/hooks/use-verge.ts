@@ -1,13 +1,18 @@
 import { useCallback } from 'react'
 
 import { getVergeConfig, patchVergeConfig } from '@/services/cmds'
+import { mutate } from '@/services/mutate'
 import { getPreloadConfig, setPreloadConfig } from '@/services/preload'
-import { setCacheData, useQuery } from '@/services/query-client'
+import {
+  revalidateQuery,
+  setCacheData,
+  useQuery,
+} from '@/services/query-client'
 
 export const useVerge = () => {
   const initialVergeConfig = getPreloadConfig()
 
-  const { data: verge, refetch } = useQuery({
+  const { data: verge } = useQuery({
     queryKey: ['getVergeConfig'],
     queryFn: async () => {
       const config = await getVergeConfig()
@@ -19,32 +24,28 @@ export const useVerge = () => {
     staleTime: 5000,
   })
 
-  const mutateVerge = (
-    updaterOrData?:
-      | IVergeConfig
-      | ((prev: IVergeConfig | undefined) => IVergeConfig | undefined)
-      | undefined,
-    _revalidate?: boolean,
-  ) => {
-    if (updaterOrData === undefined) {
-      void refetch()
-      return
-    }
-    void setCacheData<IVergeConfig>(
-      ['getVergeConfig'],
-      typeof updaterOrData === 'function'
-        ? (current) => updaterOrData(current ?? verge)
-        : updaterOrData,
-    )
-  }
-
-  const patchVerge = useCallback(
-    async (value: Partial<IVergeConfig>) => {
-      await patchVergeConfig(value)
-      await refetch()
+  const mutateVerge = useCallback(
+    (
+      updater?: (prev: IVergeConfig | undefined) => IVergeConfig | undefined,
+    ) => {
+      if (updater === undefined) {
+        void revalidateQuery(['getVergeConfig'])
+        return
+      }
+      void setCacheData<IVergeConfig>(['getVergeConfig'], (current) =>
+        updater(current ?? getPreloadConfig() ?? undefined),
+      )
     },
-    [refetch],
+    [],
   )
+
+  const patchVerge = useCallback(async (value: Partial<IVergeConfig>) => {
+    await mutate(() => patchVergeConfig(value), {
+      id: 'patch-verge-config',
+      revalidate: [['getVergeConfig']],
+      errorNotice: false,
+    })
+  }, [])
 
   return {
     verge,

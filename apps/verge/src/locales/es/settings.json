@@ -113,6 +113,8 @@
           "updateGeoData": "Actualizar GeoData",
           "tunnels": {
             "title": "Gestión de Túneles",
+            "forwarding": "Port forwarding",
+            "description": "Forward a local TCP or UDP port to a specific host and port.",
             "localAddr": "Dirección de Escucha Local",
             "localPort": "Puerto de Escucha Local",
             "targetAddr": "Dirección de destino",
@@ -290,6 +292,9 @@
       },
       "messages": {
         "portInUse": "Port {{port}} is already in use",
+        "runningPort": "Puerto actual: {{port}}",
+        "duplicatePort": "Los servicios de escucha habilitados deben usar puertos diferentes",
+        "invalidPort": "Introduce un puerto entre 1 y 65535",
         "saved": "Port settings saved",
         "saveFailed": "Failed to save port settings",
         "automaticFallback": "El puerto {{oldPort}} está en uso, por lo que esta sesión usa {{newPort}}. Tu configuración no ha cambiado y se volverá a intentar {{oldPort}} en el próximo inicio.",
@@ -302,6 +307,11 @@
       "variants": {
         "release": "Versión estable",
         "alpha": "Versión alfa"
+      },
+      "download": {
+        "title": "Descargar núcleo",
+        "message": "{{name}} no viene incluido en la aplicación y debe descargarse antes de poder usarlo.",
+        "confirm": "Descargar"
       }
     },
     "liteMode": {
@@ -325,24 +335,24 @@
     "backup": {
       "title": "Configuración de copia de seguridad",
       "tabs": {
-        "local": "Local backup",
-        "webdav": "WebDAV backup"
+        "local": "Copia de seguridad local",
+        "webdav": "Copia de seguridad en WebDAV"
       },
       "actions": {
-        "selectTarget": "Select backup target",
+        "selectTarget": "Seleccionar destino de la copia de seguridad",
         "backup": "Copia de seguridad",
-        "export": "Export",
-        "exportBackup": "Export Backup",
-        "importBackup": "Import Backup",
+        "export": "Exportar",
+        "exportBackup": "Exportar copia de seguridad",
+        "importBackup": "Importar copia de seguridad",
         "deleteBackup": "Eliminar copia de seguridad",
         "restore": "Restaurar",
         "restoreBackup": "Restaurar copia de seguridad",
-        "viewHistory": "View history"
+        "viewHistory": "Ver historial"
       },
       "fields": {
         "webdavUrl": "Dirección del servidor WebDAV http(s)://",
         "username": "Nombre de usuario",
-        "info": "Backups are stored locally in the application data directory. Use the list below to restore or delete backups."
+        "info": "Las copias de seguridad se guardan en el directorio de datos de la aplicación. Usa la lista de abajo para restaurarlas o eliminarlas."
       },
       "messages": {
         "webdavUrlRequired": "La dirección del servidor WebDAV no puede estar vacía",
@@ -353,52 +363,52 @@
         "webdavConfigSaveFailed": "Error al guardar la configuración de WebDAV: {{error}}",
         "backupCreated": "Copia de seguridad creada con éxito",
         "backupFailed": "Error al crear la copia de seguridad: {{error}}",
-        "localBackupCreated": "Local backup created successfully",
-        "localBackupFailed": "Local backup failed",
+        "localBackupCreated": "Copia de seguridad local creada con éxito",
+        "localBackupFailed": "No se pudo crear la copia de seguridad local",
         "restoreSuccess": "Restauración exitosa. La aplicación se reiniciará en 1 segundo",
-        "localBackupExported": "Local backup exported successfully",
-        "localBackupExportFailed": "Failed to export local backup",
-        "localBackupImported": "Local backup imported successfully",
-        "localBackupImportFailed": "Failed to import local backup: {{error}}",
-        "webdavRefreshSuccess": "WebDAV refresh succeeded",
-        "webdavRefreshFailed": "WebDAV refresh failed: {{error}}",
-        "confirmDelete": "Confirm to delete this backup file?",
-        "confirmRestore": "Confirm to restore this backup file?"
+        "localBackupExported": "Copia de seguridad local exportada con éxito",
+        "localBackupExportFailed": "No se pudo exportar la copia de seguridad local",
+        "localBackupImported": "Copia de seguridad local importada con éxito",
+        "localBackupImportFailed": "No se pudo importar la copia de seguridad local: {{error}}",
+        "webdavRefreshSuccess": "WebDAV actualizado con éxito",
+        "webdavRefreshFailed": "No se pudo actualizar WebDAV: {{error}}",
+        "confirmDelete": "¿Quieres eliminar este archivo de copia de seguridad?",
+        "confirmRestore": "¿Quieres restaurar este archivo de copia de seguridad?"
       },
       "auto": {
-        "title": "Automatic backup",
-        "scheduleLabel": "Enable scheduled backup",
-        "scheduleHelper": "Create local backups in the background at the configured interval.",
-        "intervalLabel": "Backup frequency",
-        "changeLabel": "Backup on critical changes",
-        "changeHelper": "Automatically backup when Global Extend Config/Script changes.",
+        "title": "Copia de seguridad automática",
+        "scheduleLabel": "Activar copias de seguridad programadas",
+        "scheduleHelper": "Crea copias de seguridad locales en segundo plano con el intervalo configurado.",
+        "intervalLabel": "Frecuencia de las copias de seguridad",
+        "changeLabel": "Hacer una copia de seguridad al detectar cambios críticos",
+        "changeHelper": "Crea una copia de seguridad automáticamente cuando cambia la configuración o el script de extensión global.",
         "options": {
-          "hours": "Every {{n}} hours",
-          "days": "Every {{n}} days"
+          "hours": "Cada {{n}} horas",
+          "days": "Cada {{n}} días"
         }
       },
       "manual": {
-        "title": "Manual backup",
-        "local": "Creates a snapshot on this device, stored under the app data directory.",
-        "webdav": "Upload a snapshot to your WebDAV server once credentials are set.",
-        "configureWebdav": "Configure WebDAV"
+        "title": "Copia de seguridad manual",
+        "local": "Crea una copia en este dispositivo y la guarda en el directorio de datos de la aplicación.",
+        "webdav": "Sube una copia al servidor WebDAV una vez configuradas las credenciales.",
+        "configureWebdav": "Configurar WebDAV"
       },
       "history": {
-        "title": "Backup history",
-        "summary": "{{count}} backups • latest {{recent}}",
-        "empty": "No backups available",
-        "unknownPlatform": "unknown",
-        "unknownTime": "Unknown time"
+        "title": "Historial de copias de seguridad",
+        "summary": "{{count}} copias de seguridad • última: {{recent}}",
+        "empty": "No hay copias de seguridad disponibles",
+        "unknownPlatform": "Desconocida",
+        "unknownTime": "Hora desconocida"
       },
       "webdav": {
-        "title": "WebDAV settings"
+        "title": "Configuración de WebDAV"
       },
       "table": {
         "filename": "Nombre del archivo",
         "backupTime": "Tiempo de copia de seguridad",
         "actions": "Acciones",
         "noBackups": "No hay copias de seguridad",
-        "rowsPerPage": "Rows per page"
+        "rowsPerPage": "Filas por página"
       }
     },
     "misc": {
@@ -408,6 +418,7 @@
         "appLogMaxSize": "App Log Max Size",
         "appLogMaxCount": "App Log Max Count",
         "autoCloseConnections": "Cerrar conexiones automáticamente",
+        "autoSwitchSelectorGroup": "Cambiar grupo select automáticamente",
         "autoCheckUpdate": "Comprobar actualizaciones automáticamente",
         "enableBuiltinEnhanced": "Habilitar funciones mejoradas integradas",
         "proxyLayoutColumns": "Número de columnas en la disposición de la página de proxy",
@@ -419,6 +430,7 @@
       },
       "tooltips": {
         "autoCloseConnections": "Cierra las conexiones establecidas cuando se cambia el nodo seleccionado en el grupo de proxy o el modo de proxy.",
+        "autoSwitchSelectorGroup": "En modo de reglas, al elegir un nodo en un grupo al que no llega tráfico de reglas, el primer grupo select que lo contiene también cambia a ese grupo.",
         "enableBuiltinEnhanced": "Procesamiento de compatibilidad de archivos de configuración",
         "autoDelayDetection": "Prueba periódicamente la latencia del nodo actual en segundo plano",
         "defaultLatencyTest": "Solo se utiliza para pruebas de solicitudes de clientes HTTP y no afectará al archivo de configuración."
@@ -440,7 +452,6 @@
         "update": "Actualizar"
       },
       "messages": {
-        "breakChangeError": "Esta es una actualización importante y no se admite la actualización desde dentro de la aplicación. Desinstale e instale manualmente la nueva versión.",
         "available": "Hay una nueva versión disponible"
       },
       "alerts": {
@@ -482,6 +493,56 @@
         "editPac": "Editar PAC"
       }
     },
+    "tailscale": {
+      "title": "Tailscale",
+      "description": "Connect to a private network or use an exit node.",
+      "routing": {
+        "title": "How is traffic routed?",
+        "order": "Only traffic reaching Mihomo is affected. In Rule mode, your prepended rules take priority, then the first matching row below applies.",
+        "devices": "Tailscale device IPs\ne.g. 100.90.8.20",
+        "domains": "Configured MagicDNS names",
+        "networks": "Added IPs and subnets",
+        "other": "Other traffic",
+        "matched": "Matches an existing rule",
+        "original": "Existing rules\nDirect, proxy or block",
+        "lan": "Local network",
+        "exit": "Tailscale exit node",
+        "skip": "This skips subscription rules, including blocks.",
+        "offline": "If Tailscale is unavailable, traffic sent to it fails without switching to a regular proxy or direct connection.",
+        "disabled": "With Tailscale off, your existing rules apply. By default, enabling it sends only Tailscale device IPs through the private network."
+      },
+      "exitMode": "Exit node",
+      "exitOff": "Off",
+      "exitFallback": "Unmatched traffic only",
+      "exitAll": "All traffic",
+      "fallbackHint": "Use the exit node for the final MATCH rule. Earlier rules still apply.",
+      "allHint": "After your prepended rules and private routes, all captured traffic uses the exit node. This skips subscription rules, including blocking rules.",
+      "exitNode": "Exit node IP or auto:any",
+      "exitHint": "Enter an approved exit node’s Tailscale IP or use auto:any for automatic selection.",
+      "allowLan": "Bypass the exit node for local LAN access",
+      "exitFailed": "Could not select this exit node. Check its address and approval in your tailnet.",
+      "exitSelected": "Configured exit node {{node}}. A tailnet connection alone does not verify internet access.",
+      "enable": "Enable private network",
+      "hostname": "Device name",
+      "server": "Control server (optional)",
+      "keyHint": "Leave blank for browser sign-in. The same server and device name reuse the saved identity. Use a new name to register another device.",
+      "defaultRanges": "Route Tailscale device addresses",
+      "suffix": "MagicDNS suffix (optional)",
+      "dnsDisabled": "El DNS de Mihomo está desactivado. Si no se resuelve el nombre del dispositivo, activa el DNS de Mihomo o usa la IP del dispositivo.",
+      "routes": "Additional device or subnet CIDRs",
+      "acceptRoutes": "Accept advertised subnet routes for the listed destinations",
+      "mode": "Private routing requires Rule mode. Global and Direct skip these rules.",
+      "tunHint": "Only traffic captured by Mihomo is routed. Enable TUN for apps and private addresses that bypass the system proxy. If this installs the service, save here again to sign in.",
+      "conflict": "These ranges overlap local interfaces. Check for another VPN or the Tailscale app before continuing.",
+      "override": "Use these routes",
+      "starting": "Configuration saved. Starting Tailscale…",
+      "login": "Sign in to join your private network.",
+      "openLogin": "Sign in with browser",
+      "connected": "Tailscale is connected.",
+      "approval": "Waiting for device approval by the network administrator.",
+      "authorized": "Signed in. Waiting for Tailscale to finish connecting.",
+      "unknown": "Connection unconfirmed. Check the core logs and test a device on your network."
+    },
     "tun": {
       "title": "Modo de interfaz virtual (TUN)",
       "fields": {
@@ -492,11 +553,13 @@
         "strictRoute": "Enrutamiento estricto",
         "autoDetectInterface": "Detectar automáticamente la interfaz de salida del tráfico",
         "dnsHijack": "Secuestro de DNS",
+        "dnsMode": "Modo DNS",
         "mtu": "Unidad máxima de transmisión",
         "autoRedirect": "Auto Redirect"
       },
       "tooltips": {
         "dnsHijack": "Please use , to separate multiple DNS servers",
+        "dnsMode": "Auto mantiene el comportamiento anterior; hijack requiere Enrutamiento estricto en Windows o Auto Redirect en Linux",
         "autoRedirect": "Automatically configures nftables/iptables TCP redirects"
       },
       "messages": {
@@ -508,6 +571,7 @@
     "dns": {
       "dialog": {
         "title": "Sobrescritura de DNS",
+        "profileScope": "El estado del interruptor de sobrescritura de DNS se guarda por separado para cada perfil y solo se aplica a ese perfil.",
         "warning": "Si no está seguro de cómo configurar esto, no realice cambios y mantenga deshabilitada la sobrescritura de DNS."
       },
       "protection": {
@@ -654,6 +718,7 @@
         "modeUpdateFailed": "No se pudo cambiar el modo de proxy",
         "restartFailed": "No se pudo reiniciar el núcleo",
         "startFailed": "No se pudo iniciar el núcleo",
+        "serviceCoreStopped": "El núcleo ejecutado por el servicio se detuvo inesperadamente",
         "stopFailed": "No se pudo detener el núcleo"
       },
       "clashService": {
@@ -661,7 +726,8 @@
         "uninstallFailed": "No se pudo desinstalar el servicio",
         "reinstallFailed": "No se pudo reinstalar el servicio",
         "repairFailed": "No se pudo reparar el servicio",
-        "sidecarFailed": "No se pudo continuar con Sidecar"
+        "sidecarFailed": "No se pudo continuar con Sidecar",
+        "coreAlreadyRunning": "No se puede iniciar el núcleo: ya hay un proceso del núcleo en ejecución. Cierre la aplicación correspondiente o finalice el proceso restante y vuelva a intentarlo. Si el problema persiste, reinicie el equipo."
       },
       "sysproxy": {
         "privilegeRequired": "No se puede establecer el proxy del sistema: macOS rechazó el cambio por falta de permisos. Instale el servicio de Clash Verge; si es administrador, también puede desactivar la exigencia de contraseña de administrador para los ajustes de todo el sistema en las opciones avanzadas de Ajustes del Sistema → Privacidad y seguridad.",
@@ -679,10 +745,17 @@
         "alreadyLatestVersion": "Ya estás utilizando la versión más reciente del núcleo",
         "changeSuccess": "Núcleo cambiado con éxito",
         "changeFailed": "No se pudo cambiar el núcleo",
+        "coreFallback": "Mihomo Alpha ya no viene incluido en la aplicación, por lo que se ha vuelto al núcleo Mihomo. Selecciónelo de nuevo en los ajustes del núcleo de Clash para descargarlo.",
         "geoDataUpdated": "GeoData actualizado"
       },
       "clashService": {
+        "appDataNotOwned": "El servicio se negó a iniciar el núcleo porque, en el disco, la carpeta de datos de la aplicación no pertenece a su cuenta (es habitual cuando la carpeta de inicio está en una unidad externa). Reparar el servicio no lo soluciona. Ejecute este comando en una terminal y luego reinicie la aplicación:",
         "installSuccess": "Servicio instalado con éxito",
+        "permissionFallback": "{{reason}} Se ha cambiado al modo Sidecar; TUN requiere permisos de administrador. Siga la guía para reparar y reinstalar el servicio, o ejecute la aplicación como administrador sin instalar el servicio.",
+        "permissionWritableReason": "Las cuentas normales pueden modificar los archivos del núcleo o una carpeta superior, por lo que el servicio rechazó ejecutarlo con privilegios elevados.",
+        "permissionRejectedReason": "El servicio no pudo confirmar que los archivos y carpetas del núcleo sean seguros para ejecutarlos con privilegios elevados.",
+        "permissionRepairGuide": "Ver instrucciones de reparación",
+        "sidecarFallback": "El servicio no pudo iniciar el núcleo. Se ha cambiado al modo Sidecar; el servicio sigue sin estar disponible.",
         "uninstallSuccess": "Servicio desinstalado con éxito"
       },
       "updater": {
@@ -700,5 +773,12 @@
       "installing": "Instalando servicio...",
       "uninstalling": "Desinstalando servicio..."
     }
+  },
+  "search": {
+    "placeholder": "Buscar ajustes",
+    "clear": "Borrar búsqueda",
+    "back": "Volver a resultados",
+    "results": "Resultados de búsqueda",
+    "empty": "No se encontraron ajustes"
   }
 }

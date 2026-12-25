@@ -1,10 +1,10 @@
 import i18n from 'i18next'
 import { ReactNode, isValidElement } from 'react'
 
-import type { FailedOperation } from '@/services/cmds'
+import type { FailedOperation, SidecarFailureSnapshot } from '@/services/cmds'
 import type { TranslationKey } from '@/types/generated/i18n-keys'
 
-type NoticeType = 'success' | 'error' | 'info'
+type NoticeType = 'success' | 'error' | 'info' | 'warning'
 
 interface NoticeTranslationDescriptor {
   key: string
@@ -47,6 +47,7 @@ type ShowNotice = ((
   success: NoticeShortcut
   error: NoticeShortcut
   info: NoticeShortcut
+  warning: NoticeShortcut
 }
 
 type NoticeSubscriber = () => void
@@ -54,6 +55,7 @@ type NoticeSubscriber = () => void
 const DEFAULT_DURATIONS: Readonly<Record<NoticeType, number>> = {
   success: 3000,
   info: 5000,
+  warning: 6000,
   error: 8000,
 }
 
@@ -75,6 +77,7 @@ const CODED_ERROR_TRANSLATION_KEYS: Readonly<Record<string, TranslationKey>> = {
   PROFILE_REORDER_FAILED: 'profiles.page.feedback.errors.reorderFailed',
   PROFILE_SWITCH_FAILED: 'profiles.page.feedback.errors.switchFailed',
   PROFILE_UPDATE_FAILED: 'profiles.page.feedback.errors.updateFailed',
+  PROXY_CHAIN_UNAVAILABLE: 'proxies.page.chain.unavailable',
   SERVICE_INSTALL_FAILED: 'settings.feedback.errors.clashService.installFailed',
   SERVICE_REINSTALL_FAILED:
     'settings.feedback.errors.clashService.reinstallFailed',
@@ -95,6 +98,7 @@ const CODED_ERROR_TRANSLATION_KEYS: Readonly<Record<string, TranslationKey>> = {
 
 let nextId = 0
 let notices: NoticeItem[] = []
+let sidecarFailureRevision = -1
 const subscribers: Set<NoticeSubscriber> = new Set()
 
 function notifySubscribers() {
@@ -113,7 +117,6 @@ function parseNoticeExtras(extras: NoticeExtra[]): ParsedNoticeExtras {
   let raw: unknown
   let duration: number | undefined
 
-  // Prioritize objects as translation params, then as raw payloads, while the first number wins as duration.
   for (const extra of extras) {
     if (extra === undefined) continue
 
@@ -122,7 +125,6 @@ function parseNoticeExtras(extras: NoticeExtra[]): ParsedNoticeExtras {
       continue
     }
 
-    // Parse command failures before generic translation params.
     if (isCommandFailure(extra)) {
       if (!raw) {
         raw = extra
@@ -144,15 +146,6 @@ function parseNoticeExtras(extras: NoticeExtra[]): ParsedNoticeExtras {
     if (!raw) {
       raw = extra
       continue
-    }
-
-    if (!params && isPlainRecord(extra)) {
-      params = extra
-      continue
-    }
-
-    if (duration === undefined && typeof extra === 'number') {
-      duration = extra
     }
   }
 
@@ -298,15 +291,11 @@ function extractDisplayText(input: unknown): string | undefined {
   try {
     return JSON.stringify(input)
   } catch {
-    return String(input)
+    return typeof input === 'bigint' ? input.toString() : undefined
   }
 }
 
-export interface CommandFailure {
-  code?: string
-  operation?: FailedOperation
-  detail: string
-}
+import type { CommandFailure_Serialize as CommandFailure } from './bindings'
 
 function isCommandFailure(input: unknown): input is CommandFailure {
   if (typeof input !== 'object' || input === null) return false
@@ -412,7 +401,6 @@ function normalizeNoticeMessage(
           },
         }
       }
-      // Prefer showing the original string while still surfacing the raw details below.
       return {
         i18n: {
           key: 'shared.feedback.notices.prefixedRaw',
@@ -455,11 +443,11 @@ const baseShowNotice = (
 ): number => {
   const id = nextId++
   const { params, raw, duration, nestedCode } = parseNoticeExtras(extras)
-  // Accept codes from raw, direct, or interpolated failures.
   const code = failureCode(raw) ?? failureCode(message) ?? nestedCode
   const operation = failureOperation(raw) ?? failureOperation(message)
   // Suppress duplicate toasts while preserving the caller's id contract.
-  if (isReportedByDialog(code)) return id
+  // Sidecar failures come only from versioned backend state, never delayed command rejections.
+  if (isReportedByDialog(code) || code === 'SERVICE_SIDECAR_FAILED') return id
   const effectiveDuration = resolveDuration(type, duration)
   const timerId =
     effectiveDuration > 0
@@ -475,7 +463,6 @@ const baseShowNotice = (
     timerId,
   )
 
-  // Replace older notices for the same failure code.
   if (code) {
     notices
       .filter((existing) => existing.code === code)
@@ -491,17 +478,13 @@ const baseShowNotice = (
 }
 
 function failureCode(input: unknown): string | undefined {
-  return isCommandFailure(input) ? input.code : undefined
+  return isCommandFailure(input) ? input.code! : undefined
 }
 
 function failureOperation(input: unknown): FailedOperation | undefined {
-  return isCommandFailure(input) ? input.operation : undefined
+  return isCommandFailure(input) ? input.operation! : undefined
 }
 
-/**
- * Shows a global notice. Extras are parsed as i18n params, raw payload, then duration;
- * returns an ID accepted by `hideNotice`.
- */
 export const showNotice: ShowNotice = Object.assign(baseShowNotice, {
   success: (message: NoticeContent, ...extras: NoticeExtra[]) =>
     baseShowNotice('success', message, ...extras),
@@ -509,6 +492,8 @@ export const showNotice: ShowNotice = Object.assign(baseShowNotice, {
     baseShowNotice('error', message, ...extras),
   info: (message: NoticeContent, ...extras: NoticeExtra[]) =>
     baseShowNotice('info', message, ...extras),
+  warning: (message: NoticeContent, ...extras: NoticeExtra[]) =>
+    baseShowNotice('warning', message, ...extras),
 })
 
 export function hideNotice(id: number) {
@@ -517,6 +502,39 @@ export function hideNotice(id: number) {
     clearTimeout(notice.timerId)
   }
   notices = notices.filter((candidate) => candidate.id !== id)
+  notifySubscribers()
+}
+
+function hideNoticesByCode(code: string) {
+  const remaining: NoticeItem[] = []
+  let removed = false
+  for (const notice of notices) {
+    if (notice.code === code) {
+      removed = true
+      if (notice.timerId) clearTimeout(notice.timerId)
+    } else {
+      remaining.push(notice)
+    }
+  }
+  if (!removed) return
+  notices = remaining
+  notifySubscribers()
+}
+
+export function syncSidecarFailure(snapshot: SidecarFailureSnapshot) {
+  if (snapshot.revision <= sidecarFailureRevision) return
+  sidecarFailureRevision = snapshot.revision
+  hideNoticesByCode('SERVICE_SIDECAR_FAILED')
+  if (snapshot.detail === null) return
+
+  const failure = { code: 'SERVICE_SIDECAR_FAILED', detail: snapshot.detail }
+  notices = [
+    ...notices,
+    buildNotice(nextId++, 'error', 0, {
+      ...normalizeNoticeMessage(failure),
+      code: failure.code,
+    }),
+  ]
   notifySubscribers()
 }
 

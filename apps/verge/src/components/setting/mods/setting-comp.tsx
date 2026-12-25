@@ -10,9 +10,11 @@ import {
 import CircularProgress from '@mui/material/CircularProgress'
 import React, { ReactNode, useState } from 'react'
 
+import { showNotice } from '@/services/notice-service'
 import isAsyncFunction from '@/utils/is-async-function'
 
 interface ItemProps {
+  'data-setting-target'?: string
   label: ReactNode
   extra?: ReactNode
   children?: ReactNode
@@ -21,6 +23,7 @@ interface ItemProps {
 }
 
 export const SettingItem: React.FC<ItemProps> = ({
+  'data-setting-target': searchTarget,
   label,
   extra,
   children,
@@ -37,19 +40,21 @@ export const SettingItem: React.FC<ItemProps> = ({
   )
 
   const [isLoading, setIsLoading] = useState(false)
-  const handleClick = () => {
-    if (onClick) {
-      if (isAsyncFunction(onClick)) {
-        setIsLoading(true)
-        onClick()!.finally(() => setIsLoading(false))
-      } else {
-        onClick()
-      }
+  const handleClick = async () => {
+    if (!onClick) return
+    const loading = isAsyncFunction(onClick)
+    if (loading) setIsLoading(true)
+    try {
+      await onClick()
+    } catch (error) {
+      showNotice.error(error)
+    } finally {
+      if (loading) setIsLoading(false)
     }
   }
 
   return clickable ? (
-    <ListItem disablePadding>
+    <ListItem data-setting-target={searchTarget} disablePadding>
       <ListItemButton onClick={handleClick} disabled={isLoading}>
         <ListItemText primary={primary} secondary={secondary} />
         {isLoading ? (
@@ -60,7 +65,14 @@ export const SettingItem: React.FC<ItemProps> = ({
       </ListItemButton>
     </ListItem>
   ) : (
-    <ListItem sx={{ pt: '5px', pb: '5px' }}>
+    <ListItem
+      data-setting-target={searchTarget}
+      sx={{
+        pt: '5px',
+        pb: '5px',
+        '&:hover': { bgcolor: 'action.hover' },
+      }}
+    >
       <ListItemText primary={primary} secondary={secondary} />
       {children}
     </ListItem>

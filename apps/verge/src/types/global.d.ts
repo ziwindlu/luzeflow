@@ -13,10 +13,7 @@ type Platform =
 
 declare const OS_PLATFORM: Platform
 
-type ValidationOutcome =
-  | { status: 'valid' | 'busy' }
-  | { status: 'invalid'; kind: string; message: string }
-  | { status: 'skipped'; reason: string }
+type ValidationOutcome = import('@/services/bindings').ValidationOutcome
 
 interface IConfigData {
   port: number
@@ -43,6 +40,7 @@ interface IConfigData {
     'auto-redirect'?: boolean
     'auto-detect-interface': boolean
     'dns-hijack': string[]
+    'dns-mode'?: string
     'route-exclude-address'?: string[]
     'strict-route': boolean
     mtu: number
@@ -99,36 +97,12 @@ interface IProxyItem {
   now?: string
   hidden?: boolean
   icon?: string
-  provider?: string // 记录是否来自provider
-  fixed?: string // 记录固定(优先)的节点
+  provider?: string
+  fixed?: string
 }
 
 type IProxyGroupItem = Omit<IProxyItem, 'all'> & {
   all: IProxyItem[]
-}
-
-interface IProxyProviderItem {
-  name: string
-  type: string
-  proxies: IProxyItem[]
-  updatedAt: string
-  vehicleType: string
-  subscriptionInfo?: {
-    Upload: number
-    Download: number
-    Total: number
-    Expire: number
-  }
-}
-
-interface IRuleProviderItem {
-  name: string
-  behavior: string
-  format: string
-  ruleCount: number
-  type: string
-  updatedAt: string
-  vehicleType: string
 }
 
 interface ITrafficItem {
@@ -193,8 +167,8 @@ interface IConnectionsItem {
   chains: string[]
   rule: string
   rulePayload: string
-  curUpload?: number // upload speed, calculate at runtime
-  curDownload?: number // download speed, calculate at runtime
+  curUpload?: number
+  curDownload?: number
 }
 
 interface IConnections {
@@ -207,82 +181,19 @@ interface IConnectionSetting {
   layout: 'table' | 'list'
 }
 
-interface IClashInfo {
-  mixed_port?: number // clash mixed port
-  socks_port?: number // clash socks port
-  redir_port?: number // clash redir port
-  tproxy_port?: number // clash tproxy port
-  port?: number // clash http port
-  server?: string // external-controller
-  secret?: string
-}
+type IClashInfo = import('@/services/bindings').ClashInfo
 
-interface IProfileItem {
-  uid: string
-  type?: 'local' | 'remote' | 'merge' | 'script'
-  name?: string
-  desc?: string
-  file?: string
-  url?: string
-  updated?: number
-  selected?: {
-    name?: string
-    now?: string
-  }[]
-  extra?: {
-    upload: number
-    download: number
-    total: number
-    expire: number
-  }
-  option?: IProfileOption
-  home?: string
-}
+type IProfileItem = import('@/services/bindings').PrfItem_Serialize
 
-interface IProfileOption {
-  user_agent?: string
-  with_proxy?: boolean
-  self_proxy?: boolean
-  update_interval?: number
-  timeout_seconds?: number
-  danger_accept_invalid_certs?: boolean
-  allow_auto_update?: boolean
-  merge?: string
-  script?: string
-  rules?: string
-  proxies?: string
-  groups?: string
-}
+type IProfileOption = import('@/services/bindings').PrfOption_Deserialize
 
-interface IProfilesConfig {
-  current?: string
-  items?: IProfileItem[]
-}
+type IProfilesConfig = Partial<
+  import('@/services/bindings').IProfiles_Serialize
+>
 
-interface IVergeTestItem {
-  uid: string
-  name?: string
-  icon?: string
-  url: string
-}
-interface IAddress {
-  V4?: {
-    ip: string
-    broadcast?: string
-    netmask?: string
-  }
-  V6?: {
-    ip: string
-    broadcast?: string
-    netmask?: string
-  }
-}
-interface INetworkInterface {
-  name: string
-  addr: IAddress[]
-  mac_addr?: string
-  index: number
-}
+type IVergeTestItem = import('@/services/bindings').IVergeTestItem
+type IAddress = import('@/services/bindings').InterfaceAddress
+type INetworkInterface = import('@/services/bindings').NetworkInterfaceView
 
 interface ISeqProfileConfig {
   prepend: []
@@ -405,7 +316,6 @@ type SudokuAeadMethod = 'chacha20-poly1305' | 'aes-128-gcm' | 'none'
 type SudokuTableType = 'prefer_ascii' | 'prefer_entropy'
 type SudokuHttpMaskMode = 'legacy' | 'stream' | 'poll' | 'auto'
 type SudokuHttpMaskStrategy = 'random' | 'post' | 'websocket'
-// base
 interface IProxyBaseConfig {
   tfo?: boolean
   mptcp?: boolean
@@ -414,17 +324,14 @@ interface IProxyBaseConfig {
   'ip-version'?: 'dual' | 'ipv4' | 'ipv6' | 'ipv4-prefer' | 'ipv6-prefer'
   'dialer-proxy'?: string
 }
-// direct
 interface IProxyDirectConfig extends IProxyBaseConfig {
   name: string
   type: 'direct'
 }
-// dns
 interface IProxyDnsConfig extends IProxyBaseConfig {
   name: string
   type: 'dns'
 }
-// http
 interface IProxyHttpConfig extends IProxyBaseConfig {
   name: string
   type: 'http'
@@ -440,7 +347,6 @@ interface IProxyHttpConfig extends IProxyBaseConfig {
     [key: string]: string
   }
 }
-// socks5
 interface IProxySocks5Config extends IProxyBaseConfig {
   name: string
   type: 'socks5'
@@ -453,7 +359,6 @@ interface IProxySocks5Config extends IProxyBaseConfig {
   'skip-cert-verify'?: boolean
   fingerprint?: string
 }
-// ssh
 interface IProxySshConfig extends IProxyBaseConfig {
   name: string
   type: 'ssh'
@@ -466,7 +371,6 @@ interface IProxySshConfig extends IProxyBaseConfig {
   'host-key'?: string
   'host-key-algorithms'?: string
 }
-// trojan
 interface IProxyTrojanConfig extends IProxyBaseConfig {
   name: string
   type: 'trojan'
@@ -489,7 +393,6 @@ interface IProxyTrojanConfig extends IProxyBaseConfig {
   }
   'client-fingerprint'?: ClientFingerprint
 }
-// anytls
 interface IProxyAnyTLSConfig extends IProxyBaseConfig {
   name: string
   type: 'anytls'
@@ -512,7 +415,6 @@ interface IProxyAnyTLSConfig extends IProxyBaseConfig {
   'idle-session-timeout'?: number
   'min-idle-session'?: number
 }
-// tuic
 interface IProxyTuicConfig extends IProxyBaseConfig {
   name: string
   type: 'tuic'
@@ -545,7 +447,6 @@ interface IProxyTuicConfig extends IProxyBaseConfig {
   'udp-over-stream'?: boolean
   'udp-over-stream-version'?: number
 }
-// mieru
 interface IProxyMieruConfig extends IProxyBaseConfig {
   name: string
   type: 'mieru'
@@ -559,7 +460,6 @@ interface IProxyMieruConfig extends IProxyBaseConfig {
   multiplexing?: MieruMultiplexing
   'handshake-mode'?: string
 }
-// masque
 interface IProxyMasqueConfig extends IProxyBaseConfig {
   name: string
   type: 'masque'
@@ -574,7 +474,6 @@ interface IProxyMasqueConfig extends IProxyBaseConfig {
   'remote-dns-resolve'?: boolean
   dns?: string[]
 }
-// vless
 interface IProxyVlessConfig extends IProxyBaseConfig {
   name: string
   type: 'vless'
@@ -606,7 +505,6 @@ interface IProxyVlessConfig extends IProxyBaseConfig {
   smux?: boolean
   encryption?: string
 }
-// vmess
 interface IProxyVmessConfig extends IProxyBaseConfig {
   name: string
   type: 'vmess'
@@ -643,7 +541,6 @@ interface WireGuardPeerOptions {
   reserved?: number[]
   'allowed-ips'?: string[]
 }
-// wireguard
 interface IProxyWireguardConfig extends IProxyBaseConfig, WireGuardPeerOptions {
   name: string
   type: 'wireguard'
@@ -659,7 +556,6 @@ interface IProxyWireguardConfig extends IProxyBaseConfig, WireGuardPeerOptions {
   dns?: string[]
   'refresh-server-ip-interval'?: number
 }
-// hysteria
 interface IProxyHysteriaConfig extends IProxyBaseConfig {
   name: string
   type: 'hysteria'
@@ -687,7 +583,6 @@ interface IProxyHysteriaConfig extends IProxyBaseConfig {
   'fast-open'?: boolean
   'hop-interval'?: number
 }
-// hysteria2
 interface IProxyHysteria2Config extends IProxyBaseConfig {
   name: string
   type: 'hysteria2'
@@ -711,7 +606,6 @@ interface IProxyHysteria2Config extends IProxyBaseConfig {
   cwnd?: number
   'udp-mtu'?: number
 }
-// shadowsocks
 interface IProxyShadowsocksConfig extends IProxyBaseConfig {
   name: string
   type: 'ss'
@@ -744,7 +638,6 @@ interface IProxyShadowsocksConfig extends IProxyBaseConfig {
   'client-fingerprint'?: ClientFingerprint
   smux?: boolean
 }
-// sudoku
 interface IProxySudokuConfig extends IProxyBaseConfig {
   name: string
   type: 'sudoku'
@@ -764,7 +657,6 @@ interface IProxySudokuConfig extends IProxyBaseConfig {
   'custom-table'?: string
   'custom-tables'?: string[]
 }
-// shadowsocksR
 interface IProxyshadowsocksRConfig extends IProxyBaseConfig {
   name: string
   type: 'ssr'
@@ -778,7 +670,6 @@ interface IProxyshadowsocksRConfig extends IProxyBaseConfig {
   'protocol-param'?: string
   udp?: boolean
 }
-// sing-mux
 interface IProxySmuxConfig {
   smux?: {
     enabled?: boolean
@@ -796,7 +687,6 @@ interface IProxySmuxConfig {
     }
   }
 }
-// snell
 interface IProxySnellConfig extends IProxyBaseConfig {
   name: string
   type: 'snell'
@@ -850,118 +740,24 @@ interface IProxyConfig
     | 'sudoku'
 }
 
-interface IVergeConfig {
-  app_log_level?: 'trace' | 'debug' | 'info' | 'warn' | 'error' | string
-  app_log_max_size?: number // KB
-  app_log_max_count?: number
-  language?: string
-  tray_event?:
-    | 'main_window'
-    | 'tray_menu'
-    | 'system_proxy'
-    | 'tun_mode'
-    | string
-  env_type?: 'bash' | 'cmd' | 'powershell' | 'fish' | string
-  startup_script?: string
-  start_page?: string
-  clash_core?: string
-  theme_mode?: 'light' | 'dark' | 'system'
-  traffic_graph?: boolean
-  enable_memory_usage?: boolean
-  enable_group_icon?: boolean
-  pause_render_traffic_stats_on_blur?: boolean
-  menu_icon?: 'monochrome' | 'colorful' | 'disable'
-  menu_order?: string[]
-  proxy_group_tools_position?: 'left' | 'right'
-  notice_position?: 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right'
-  collapse_navbar?: boolean
-  tray_icon?: 'monochrome' | 'colorful'
-  common_tray_icon?: boolean
-  sysproxy_tray_icon?: boolean
-  tun_tray_icon?: boolean
-  enable_tray_speed?: boolean
-  tray_proxy_groups_display_mode?: 'default' | 'inline' | 'disable'
-  tray_inline_outbound_modes?: boolean
-  enable_tun_mode?: boolean
-  enable_auto_light_weight_mode?: boolean
-  auto_light_weight_minutes?: number
-  enable_auto_launch?: boolean
-  enable_silent_start?: boolean
-  enable_system_proxy?: boolean
-  enable_global_hotkey?: boolean
-  enable_dns_settings?: boolean
-  proxy_auto_config?: boolean
-  pac_file_content?: string
-  proxy_host?: string
-  enable_random_port?: boolean
-  verge_mixed_port?: number
-  verge_socks_port?: number
-  verge_redir_port?: number
-  verge_tproxy_port?: number
-  verge_port?: number
-  verge_redir_enabled?: boolean
-  verge_tproxy_enabled?: boolean
-  verge_socks_enabled?: boolean
-  verge_http_enabled?: boolean
-  enable_proxy_guard?: boolean
-  enable_bypass_check?: boolean
-  use_default_bypass?: boolean
-  proxy_guard_duration?: number
-  system_proxy_bypass?: string
-  web_ui_list?: string[]
-  hotkeys?: string[]
-  theme_setting?: {
-    primary_color?: string
-    secondary_color?: string
-    primary_text?: string
-    secondary_text?: string
-    info_color?: string
-    error_color?: string
-    warning_color?: string
-    success_color?: string
-    font_family?: string
-    css_injection?: string
-    background_image?: string
-    background_blend_mode?: string
-    background_opacity?: number
-  }
-  auto_close_connection?: boolean
-  auto_check_update?: boolean
-  default_latency_test?: string
-  default_latency_timeout?: number
-  enable_auto_delay_detection?: boolean
-  auto_delay_detection_interval_minutes?: number
-  enable_builtin_enhanced?: boolean
-  auto_log_clean?: 0 | 1 | 2 | 3 | 4
-  enable_auto_backup_schedule?: boolean
-  auto_backup_interval_hours?: number
-  auto_backup_on_change?: boolean
-  proxy_layout_column?: number
-  test_list?: IVergeTestItem[]
-  webdav_url?: string
-  webdav_username?: string
-  webdav_password?: string
-  home_cards?: Record<string, boolean>
-  enable_hover_jump_navigator?: boolean
-  hover_jump_navigator_delay?: number
-  enable_external_controller?: boolean
+type IVergeConfig = Omit<
+  Partial<import('@/services/bindings').IVerge_Serialize>,
+  'theme_setting'
+> & {
+  theme_setting?:
+    | (import('@/services/bindings').IVergeTheme & {
+        background_image?: string
+        background_blend_mode?: string
+        background_opacity?: number
+      })
+    | null
 }
 
-interface IWebDavFile {
+type IWebDavFile = import('@/services/bindings').WebDavFile & {
   filename: string
-  href: string
-  last_modified: string
-  content_length: number
-  content_type: string
-  tag: string
 }
 
-interface ILocalBackupFile {
-  filename: string
-  path: string
-  last_modified: string
-  content_length: number
-}
+type ILocalBackupFile = import('@/services/bindings').LocalBackupFile
 
 interface IWebDavConfig {
   url: string

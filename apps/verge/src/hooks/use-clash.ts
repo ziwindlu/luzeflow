@@ -1,5 +1,6 @@
 import { useLockFn } from 'ahooks'
 import i18n from 'i18next'
+import { useCallback } from 'react'
 import { getVersion } from 'tauri-plugin-mihomo-api'
 
 import {
@@ -8,6 +9,7 @@ import {
   getRuntimeConfig,
   patchClashConfig,
 } from '@/services/cmds'
+import { mutate } from '@/services/mutate'
 import {
   revalidateQuery,
   setCacheData,
@@ -74,8 +76,6 @@ export const useRuntimeConfig = (shouldFetch: boolean = true) => {
   })
 }
 
-// Fault-tolerant fallback for the current proxy mode, read straight from the
-// saved clash config on the backend (bypasses the strict BaseConfig path).
 export const useClashMode = (shouldFetch: boolean = true) => {
   return useQuery({
     queryKey: ['getClashMode'],
@@ -84,29 +84,35 @@ export const useClashMode = (shouldFetch: boolean = true) => {
   })
 }
 
+const patchClash = async (patch: Partial<IConfigData>) => {
+  await mutate(() => patchClashConfig(patch), {
+    id: 'patch-clash-config',
+    revalidate: [['getRuntimeConfig']],
+    errorNotice: false,
+  })
+}
+
 export const useClash = () => {
-  const { data: clash, refetch } = useRuntimeConfig()
+  const { data: clash } = useRuntimeConfig()
 
   const { data: versionData, refetch: mutateVersion } = useQuery({
     queryKey: ['getVersion'],
     queryFn: getVersion,
   })
 
-  const mutateClash = (updater?: MutateClashUpdater, revalidate?: boolean) => {
-    if (updater === undefined) {
-      return refetch()
-    }
-    void setCacheData<IConfigData>(['getRuntimeConfig'], updater)
-    if (revalidate !== false) {
-      return refetch()
-    }
-    return Promise.resolve()
-  }
-
-  const patchClash = useLockFn(async (patch: Partial<IConfigData>) => {
-    await patchClashConfig(patch)
-    mutateClash()
-  })
+  const mutateClash = useCallback(
+    (updater?: MutateClashUpdater, revalidate?: boolean) => {
+      if (updater === undefined) {
+        return revalidateQuery(['getRuntimeConfig'])
+      }
+      void setCacheData<IConfigData>(['getRuntimeConfig'], updater)
+      if (revalidate !== false) {
+        return revalidateQuery(['getRuntimeConfig'])
+      }
+      return Promise.resolve()
+    },
+    [],
+  )
 
   const version = versionData?.meta
     ? `Clash Meta ${versionData.version}`
@@ -132,12 +138,17 @@ export const useClashInfo = () => {
 
     validatePorts(patch)
 
-    await patchClashConfig(patch)
-    mutateInfo()
-    revalidateQuery(['getClashConfig'])
+    await mutate(() => patchClashConfig(patch), {
+      id: 'patch-clash-info',
+      revalidate: [['getClashInfo'], ['getClashConfig']],
+      errorNotice: false,
+    })
   })
 
-  const invalidateClashConfig = () => revalidateQuery(['getClashConfig'])
+  const invalidateClashConfig = useCallback(
+    () => revalidateQuery(['getClashConfig']),
+    [],
+  )
 
   return {
     clashInfo,

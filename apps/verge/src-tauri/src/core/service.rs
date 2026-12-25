@@ -1,62 +1,132 @@
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+use crate::core::notify::NoticeStatus;
 use crate::utils::dirs;
 use crate::{
-    config::Config,
+    config::{Config, mihomo_yaml, runtime::IRuntime},
+    constants,
     core::{
         CoreManager,
         handle::Handle,
-        manager::RunningMode,
+        manager::{CoreFailure, RunningMode},
         owner_identity::current_owner_credentials,
         proxy_control,
         runstate::{
-            OwnerRecoveryReason, OwnerSample, OwnerStep, OwnerWatch, PendingAction, RUN_STATE, ReadyWaitError,
-            RunState, RunStateEnv, RunStateStore, ServiceHealth,
+            CORE_REJECTED_PREFIX, OwnerRecoveryReason, OwnerSample, OwnerStep, OwnerWatch, PendingAction, RUN_STATE,
+            ReadyWaitError, RunState, RunStateEnv, RunStateStore, ServiceHealth,
         },
-        runtime_bundle::collect_runtime_bundle,
         tray::Tray,
     },
     process::AsyncHandler,
 };
-use anyhow::{Context as _, Result, bail};
+use anyhow::{Context as _, Result, anyhow, bail};
+use clash_verge_draft::Draft;
 use clash_verge_logging::{Type, logging};
-use clash_verge_service_ipc::{
-    MacosProxyConfig, OwnerSessionProof, ProxyApplyOutcome, RuntimeBundle, ServiceErrorCode, StageRuntimeOutcome,
-    StartClashRequest, WriterConfig,
+use clash_verge_runtime_bundle::{
+    GEO_ASSETS, RemoteProviderRef, collect_runtime_bundle,
+    readback::{ChunkAction, FileIdentity, FileRead, ProviderLoadTimes},
+    remote_providers_of,
 };
-use once_cell::sync::Lazy;
+use clash_verge_service_ipc::{
+    MacosProxyConfig, OwnerCredentials, OwnerIdentity, OwnerSessionProof, ProtocolInfo, ProxyApplyOutcome,
+    RemoteProvider, RuntimeAsset, RuntimeBundle, RuntimeFileOutcome, RuntimeFileRequest, ServiceErrorCode,
+    ServiceStatusSnapshot, StageRuntimeOutcome, StartClashRequest, WriterConfig,
+};
+use clash_verge_task::scheduled_task::{self, Mailbox, Next, ScheduledTask};
+use clash_verge_task::watch_task;
 use parking_lot::Mutex;
 use std::{
-    borrow::Cow,
-    env::current_exe,
     future::Future,
     path::{Path, PathBuf},
     process::Command as StdCommand,
-    sync::atomic::{AtomicU64, Ordering},
-    time::Duration,
+    sync::{
+        Arc, LazyLock,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
+use tokio::{sync::watch, time::Instant};
 
 static OWNER_MONITOR_GENERATION: AtomicU64 = AtomicU64::new(0);
-static ACTIVE_SERVICE_SESSION: Lazy<Mutex<Option<ActiveServiceSession>>> = Lazy::new(|| Mutex::new(None));
+static ACTIVE_SERVICE_SESSION: Mutex<Option<ActiveServiceSession>> = Mutex::new(None);
+static PENDING_SERVICE_FALLBACK_NOTICE: Mutex<Option<String>> = Mutex::new(None);
+static PENDING_SERVICE_REPAIR_NOTICE: AtomicBool = AtomicBool::new(false);
+static PENDING_SERVICE_OWNER_NOTICE: Mutex<Option<String>> = Mutex::new(None);
+
+/// Why the Service was unavailable when the core fell back to Sidecar.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, specta::Type)]
+#[serde(tag = "kind", content = "reason", rename_all = "camelCase")]
+pub enum ServiceFallbackNotice {
+    Unavailable,
+    CoreRejected(String),
+    NotAutoStarted,
+}
+
+const SERVICE_NOT_AUTO_STARTED: &str = "the Windows service is stopped and no longer starts with Windows";
+
+pub(crate) fn is_not_auto_started(reason: &str) -> bool {
+    // Detection prefixes its own context to the reason.
+    reason.contains(SERVICE_NOT_AUTO_STARTED)
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) fn notify_service_fallback(reason: &str) {
+    *PENDING_SERVICE_FALLBACK_NOTICE.lock() = Some(reason.to_owned());
+    Handle::notice(NoticeStatus::ServiceCoreSidecarFallback, "");
+}
+
+pub(crate) fn take_service_fallback_notice() -> Option<ServiceFallbackNotice> {
+    let reason = PENDING_SERVICE_FALLBACK_NOTICE.lock().take()?;
+    Some(if reason.starts_with(CORE_REJECTED_PREFIX) {
+        ServiceFallbackNotice::CoreRejected(reason)
+    } else if is_not_auto_started(&reason) {
+        ServiceFallbackNotice::NotAutoStarted
+    } else {
+        ServiceFallbackNotice::Unavailable
+    })
+}
+
+pub(crate) fn take_service_repair_notice() -> bool {
+    PENDING_SERVICE_REPAIR_NOTICE.swap(false, Ordering::Relaxed)
+}
+
+pub(crate) fn take_service_owner_notice() -> Option<String> {
+    PENDING_SERVICE_OWNER_NOTICE.lock().take()
+}
+
+fn app_data_owner_command(credentials: &OwnerCredentials) -> Option<String> {
+    let OwnerIdentity::Unix { uid, gid } = credentials.identity else {
+        return None;
+    };
+    let path = credentials.app_data_dir.replace('\'', r"'\''");
+    Some(format!("sudo chown -R {uid}:{gid} '{path}'"))
+}
 
 /// Capabilities of the service session that owns the running Core.
 /// They are discarded with that session rather than cached across service upgrades.
 #[derive(Clone)]
 struct ActiveServiceSession {
-    proof: OwnerSessionProof,
+    proof: Arc<OwnerSessionProof>,
     supports_runtime_staging: bool,
+    supports_runtime_file_read: bool,
+    supports_runtime_geo_read: bool,
 }
 
 fn generate_service_session_token() -> Result<String> {
+    use std::fmt::Write as _;
+
     let mut bytes = [0_u8; 32];
     getrandom::fill(&mut bytes).context("failed to generate service owner session")?;
-    Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
+    let mut token = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        let _ = write!(token, "{byte:02x}");
+    }
+    Ok(token)
 }
 
-pub(crate) fn active_service_session() -> Result<OwnerSessionProof> {
+pub(crate) fn active_service_session() -> Result<Arc<OwnerSessionProof>> {
     ACTIVE_SERVICE_SESSION
         .lock()
         .as_ref()
-        .map(|session| session.proof.clone())
+        .map(|session| Arc::clone(&session.proof))
         .context("service owner session is not active")
 }
 
@@ -68,21 +138,52 @@ pub(crate) fn active_service_supports_runtime_staging() -> bool {
         .is_some_and(|session| session.supports_runtime_staging)
 }
 
+pub(crate) fn active_service_supports_runtime_file_read() -> bool {
+    ACTIVE_SERVICE_SESSION
+        .lock()
+        .as_ref()
+        .is_some_and(|session| session.supports_runtime_file_read)
+}
+
+fn active_service_supports_runtime_geo_read() -> bool {
+    ACTIVE_SERVICE_SESSION
+        .lock()
+        .as_ref()
+        .is_some_and(|session| session.supports_runtime_geo_read)
+}
+
 pub(crate) fn clear_active_service_session() {
     ACTIVE_SERVICE_SESSION.lock().take();
 }
 
-/// Probes staging support without failing startup when the fast path is unavailable.
+#[derive(Clone, Copy, Default)]
+struct ServiceCapabilities {
+    runtime_staging: bool,
+    runtime_file_read: bool,
+    runtime_geo_read: bool,
+}
+
+impl ServiceCapabilities {
+    const fn of(info: &ProtocolInfo) -> Self {
+        Self {
+            runtime_staging: info.supports_runtime_staging(),
+            runtime_file_read: info.supports_runtime_file_read(),
+            runtime_geo_read: info.supports_runtime_geo_read(),
+        }
+    }
+}
+
+/// Failed capability probes must not block startup.
 #[tracing::instrument(skip_all, level = "info", fields(supported = tracing::field::Empty))]
-async fn probe_runtime_staging_support() -> bool {
+async fn probe_service_capabilities() -> ServiceCapabilities {
     match clash_verge_service_ipc::get_version().await {
         Ok(response) if response.code == 0 => {
-            let supported = response
+            let capabilities = response
                 .data
                 .as_ref()
-                .is_some_and(clash_verge_service_ipc::ProtocolInfo::supports_runtime_staging);
-            tracing::Span::current().record("supported", supported);
-            supported
+                .map_or_else(ServiceCapabilities::default, ServiceCapabilities::of);
+            tracing::Span::current().record("supported", capabilities.runtime_staging);
+            capabilities
         }
         Ok(response) => {
             tracing::Span::current().record("supported", false);
@@ -93,7 +194,7 @@ async fn probe_runtime_staging_support() -> bool {
                 response.code,
                 response.message
             );
-            false
+            ServiceCapabilities::default()
         }
         Err(error) => {
             tracing::Span::current().record("supported", false);
@@ -102,7 +203,7 @@ async fn probe_runtime_staging_support() -> bool {
                 Type::Service,
                 "无法查询服务协议版本: {error:#}；配置变更将走重启路径"
             );
-            false
+            ServiceCapabilities::default()
         }
     }
 }
@@ -159,7 +260,7 @@ fn path_entry_exists_without_follow(path: &Path) -> std::io::Result<bool> {
 }
 
 #[cfg(target_os = "macos")]
-fn macos_service_install_markers() -> Vec<String> {
+static MACOS_SERVICE_INSTALL_MARKERS: LazyLock<Vec<String>> = LazyLock::new(|| {
     vec![
         format!(
             "/Library/LaunchDaemons/{}.plist",
@@ -169,16 +270,14 @@ fn macos_service_install_markers() -> Vec<String> {
             "/Library/PrivilegedHelperTools/{}.bundle",
             clash_verge_service_ipc::MACOS_SERVICE_ID
         ),
-        #[cfg(not(feature = "verge-dev"))]
         "/Library/LaunchDaemons/io.github.clashverge.helper.plist".to_owned(),
-        #[cfg(not(feature = "verge-dev"))]
         "/Library/PrivilegedHelperTools/io.github.clashverge.helper".to_owned(),
     ]
-}
+});
 
 #[cfg(target_os = "macos")]
 fn macos_service_install_marker_exists() -> std::io::Result<bool> {
-    for marker in macos_service_install_markers() {
+    for marker in MACOS_SERVICE_INSTALL_MARKERS.iter() {
         if path_entry_exists_without_follow(Path::new(&marker))? {
             return Ok(true);
         }
@@ -187,7 +286,7 @@ fn macos_service_install_marker_exists() -> std::io::Result<bool> {
 }
 
 #[cfg(windows)]
-pub(crate) fn trusted_service_evidence() -> Result<bool> {
+fn open_registered_service() -> Result<Option<windows_service::service::Service>> {
     use windows_service::{
         Error as WindowsServiceError,
         service::ServiceAccess,
@@ -198,21 +297,57 @@ pub(crate) fn trusted_service_evidence() -> Result<bool> {
     let manager = WindowsServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)?;
     match manager.open_service(
         clash_verge_service_ipc::WINDOWS_SERVICE_NAME,
-        ServiceAccess::QUERY_STATUS,
+        ServiceAccess::QUERY_STATUS | ServiceAccess::QUERY_CONFIG,
     ) {
-        Ok(service) => {
-            drop(service);
-            Ok(true)
-        }
+        Ok(service) => Ok(Some(service)),
         Err(WindowsServiceError::Winapi(error)) if error.raw_os_error() == Some(ERROR_SERVICE_DOES_NOT_EXIST) => {
-            Ok(false)
+            Ok(None)
         }
         Err(error) => Err(error).context("failed to inspect Windows service registration"),
     }
 }
 
+#[cfg(windows)]
+pub(crate) fn trusted_service_evidence() -> Result<bool> {
+    Ok(open_registered_service()?.is_some())
+}
+
+/// Why IPC cannot succeed until the service is started again, if it cannot. A starting service,
+/// or an AutoStart one the SCM has yet to start this boot, is left to the IPC retries.
+#[cfg(windows)]
+pub(crate) fn service_stop_reason() -> Result<Option<&'static str>> {
+    use windows_service::service::{ServiceExitCode, ServiceStartType, ServiceState};
+
+    const ERROR_SERVICE_NEVER_STARTED: u32 = 1077;
+    const NOT_RUNNING: &str = "the Windows service is not running";
+    let Some(service) = open_registered_service()? else {
+        return Ok(Some(NOT_RUNNING));
+    };
+    let status = service
+        .query_status()
+        .context("failed to query Windows service status")?;
+    if status.current_state != ServiceState::Stopped {
+        return Ok(None);
+    }
+    if service
+        .query_config()
+        .context("failed to query Windows service configuration")?
+        .start_type
+        != ServiceStartType::AutoStart
+    {
+        return Ok(Some(SERVICE_NOT_AUTO_STARTED));
+    }
+    Ok((status.exit_code != ServiceExitCode::Win32(ERROR_SERVICE_NEVER_STARTED)).then_some(NOT_RUNNING))
+}
+
 #[cfg(target_os = "linux")]
 pub(crate) fn trusted_service_evidence() -> Result<bool> {
+    // Without systemd, the installer registers an OpenRC script instead of a unit.
+    if !Path::new("/run/systemd/system").exists() && Path::new("/run/openrc").exists() {
+        return Ok(Path::new("/etc/init.d")
+            .join(clash_verge_service_ipc::SERVICE_SLUG)
+            .exists());
+    }
     let unit = format!("{}.service", clash_verge_service_ipc::SERVICE_SLUG);
     let output = StdCommand::new("systemctl")
         .args(["show", "--property=LoadState", "--value", &unit])
@@ -232,370 +367,82 @@ pub(crate) fn trusted_service_evidence() -> Result<bool> {
     macos_service_install_marker_exists().context("failed to inspect launchd service registration")
 }
 
-/// Stateless legacy façade over [`RUN_STATE`] retained for existing call sites.
 pub struct ServiceManager;
-
-#[cfg(any(all(target_os = "macos", feature = "verge-dev"), test))]
-static SERVICE_CORE_STAGING_GENERATION: AtomicU64 = AtomicU64::new(0);
-
-#[cfg(any(all(target_os = "macos", feature = "verge-dev"), test))]
-fn create_service_core_staging_file(directory: &Path, core_name: &std::ffi::OsStr) -> Result<(PathBuf, std::fs::File)> {
-    for _ in 0..32 {
-        let generation = SERVICE_CORE_STAGING_GENERATION.fetch_add(1, Ordering::Relaxed);
-        let temporary_name = format!(
-            ".{}.{}.{generation}.tmp",
-            core_name.to_string_lossy(),
-            std::process::id()
-        );
-        let temporary_path = directory.join(temporary_name);
-        match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temporary_path)
-        {
-            Ok(file) => return Ok((temporary_path, file)),
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(error) => {
-                return Err(error).with_context(|| {
-                    format!(
-                        "failed to create temporary development Service core {}",
-                        temporary_path.display()
-                    )
-                });
-            }
-        }
-    }
-
-    bail!(
-        "failed to create a unique temporary development Service core in {}",
-        directory.display()
-    )
-}
-
-#[cfg(any(all(target_os = "macos", feature = "verge-dev"), test))]
-fn service_core_path_for(source: &Path, home: Option<&Path>, stage_for_macos_dev: bool) -> Result<PathBuf> {
-    service_core_path_for_with_publisher(
-        source,
-        home,
-        stage_for_macos_dev,
-        "service-core",
-        |temporary_path, final_path| {
-            std::fs::rename(temporary_path, final_path).with_context(|| {
-                format!(
-                    "failed to publish development Service core {} over {}",
-                    temporary_path.display(),
-                    final_path.display()
-                )
-            })
-        },
-    )
-}
-
-#[cfg(any(all(target_os = "macos", feature = "verge-dev"), all(test, unix)))]
-fn service_tool_path_for(source: &Path, home: Option<&Path>, stage_for_macos_dev: bool) -> Result<PathBuf> {
-    service_core_path_for_with_publisher(
-        source,
-        home,
-        stage_for_macos_dev,
-        "service-tools",
-        |temporary_path, final_path| {
-            std::fs::rename(temporary_path, final_path).with_context(|| {
-                format!(
-                    "failed to publish development Service tool {} over {}",
-                    temporary_path.display(),
-                    final_path.display()
-                )
-            })
-        },
-    )
-}
-
-#[cfg(any(all(target_os = "macos", feature = "verge-dev"), test))]
-#[cfg_attr(not(unix), allow(unreachable_code, unused_assignments, unused_variables))]
-fn service_core_path_for_with_publisher<F>(
-    source: &Path,
-    home: Option<&Path>,
-    stage_for_macos_dev: bool,
-    staging_directory_name: &str,
-    publisher: F,
-) -> Result<PathBuf>
-where
-    F: FnOnce(&Path, &Path) -> Result<()>,
-{
-    if !stage_for_macos_dev {
-        return Ok(source.to_path_buf());
-    }
-
-    let home = home
-        .filter(|path| !path.as_os_str().is_empty())
-        .context("HOME is unavailable for development Service core staging")?;
-    let core_name = source
-        .file_name()
-        .filter(|name| !name.is_empty())
-        .with_context(|| format!("development Service core source has no file name: {}", source.display()))?;
-    let source_metadata = std::fs::symlink_metadata(source)
-        .with_context(|| format!("failed to inspect development Service core source {}", source.display()))?;
-    if !source_metadata.file_type().is_file() {
-        bail!(
-            "development Service core source is not an ordinary file: {}",
-            source.display()
-        );
-    }
-    let mut source_file = std::fs::File::open(source)
-        .with_context(|| format!("failed to open development Service core source {}", source.display()))?;
-
-    let staging_directory = home
-        .join("Applications/.clash-verge-rev-dev")
-        .join(staging_directory_name);
-    std::fs::create_dir_all(&staging_directory).with_context(|| {
-        format!(
-            "failed to create development Service core staging directory {}",
-            staging_directory.display()
-        )
-    })?;
-    let final_path = staging_directory.join(core_name);
-    let (temporary_path, mut temporary_file) = create_service_core_staging_file(&staging_directory, core_name)?;
-
-    let publish_result = (|| -> Result<()> {
-        std::io::copy(&mut source_file, &mut temporary_file).with_context(|| {
-            format!(
-                "failed to copy development Service core from {} to {}",
-                source.display(),
-                temporary_path.display()
-            )
-        })?;
-
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-
-            let mut permissions = temporary_file
-                .metadata()
-                .with_context(|| format!("failed to inspect temporary Service core {}", temporary_path.display()))?
-                .permissions();
-            permissions.set_mode(0o755);
-            temporary_file.set_permissions(permissions).with_context(|| {
-                format!(
-                    "failed to set executable permissions on temporary Service core {}",
-                    temporary_path.display()
-                )
-            })?;
-        }
-        #[cfg(not(unix))]
-        bail!("development Service core staging requires Unix executable permissions");
-
-        temporary_file
-            .sync_all()
-            .with_context(|| format!("failed to sync temporary Service core {}", temporary_path.display()))?;
-        drop(temporary_file);
-        publisher(&temporary_path, &final_path)?;
-        Ok(())
-    })();
-
-    if let Err(error) = publish_result {
-        match std::fs::remove_file(&temporary_path) {
-            Ok(()) => return Err(error),
-            Err(cleanup_error) if cleanup_error.kind() == std::io::ErrorKind::NotFound => return Err(error),
-            Err(cleanup_error) => {
-                return Err(error).with_context(|| {
-                    format!(
-                        "failed to clean temporary development Service core {}: {cleanup_error}",
-                        temporary_path.display()
-                    )
-                });
-            }
-        }
-    }
-
-    Ok(final_path)
-}
-
-#[cfg(target_os = "macos")]
-#[cfg_attr(not(feature = "verge-dev"), allow(clippy::unnecessary_wraps))]
-fn macos_service_tool_path(source: &Path) -> Result<PathBuf> {
-    #[cfg(feature = "verge-dev")]
-    {
-        let home = std::env::var_os("HOME")
-            .filter(|value| !value.is_empty())
-            .map(PathBuf::from);
-        service_tool_path_for(source, home.as_deref(), true)
-    }
-
-    #[cfg(not(feature = "verge-dev"))]
-    Ok(source.to_path_buf())
-}
-
-fn service_core_path(clash_core: &str, bin_ext: &str) -> Result<PathBuf> {
-    let sibling = current_exe()
-        .map_err(|error| {
-            anyhow::anyhow!(
-                "failed to locate the current executable while resolving Service core {clash_core:?}: {error}"
-            )
-        })?
-        .with_file_name(format!("{clash_core}{bin_ext}"));
-
-    #[cfg(all(target_os = "macos", feature = "verge-dev"))]
-    {
-        let home = std::env::var_os("HOME")
-            .filter(|value| !value.is_empty())
-            .map(PathBuf::from);
-        service_core_path_for(&sibling, home.as_deref(), true)
-    }
-
-    #[cfg(not(all(target_os = "macos", feature = "verge-dev")))]
-    Ok(sibling)
-}
-
-/// 卸载服务前以 root 清理残留 core 和 IPC 套接字。
-#[cfg(target_os = "macos")]
-fn macos_force_stop_core_shell() -> String {
-    use crate::config::IVerge;
-
-    // 只清理 root 拥有的服务内核。
-    let mut parts: Vec<String> = IVerge::VALID_CLASH_CORES
-        .iter()
-        .map(|core| format!("/usr/bin/pkill -U root -x {core} 2>/dev/null || true"))
-        .collect();
-
-    if let Ok(ipc) = dirs::ipc_path()
-        && let Ok(ipc_str) = dirs::path_to_str(&ipc)
-    {
-        // 转义单引号,避免破坏 shell 参数。
-        let escaped = ipc_str.replace('\'', r"'\''");
-        parts.push(format!("/bin/rm -f '{escaped}' 2>/dev/null || true"));
-    }
-
-    parts.join("; ")
-}
 
 #[cfg(target_os = "macos")]
 fn escape_osascript_double_quoted_string(value: &str) -> String {
     value.replace('\\', "\\\\").replace('"', "\\\"")
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(target_os = "macos")]
 fn shell_single_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', r"'\''"))
 }
 
-#[cfg(any(target_os = "macos", test))]
-fn macos_install_shell(install_path: &Path, gid: u32) -> String {
-    let install_quoted = shell_single_quote(&install_path.to_string_lossy());
-    format!("cd /; CLASH_VERGE_SERVICE_GID={gid} {install_quoted}")
-}
-
-fn packaged_service_tool_path(file_name: &str, packaged_path: impl FnOnce() -> Result<PathBuf>) -> Result<PathBuf> {
-    #[cfg(feature = "verge-dev")]
-    {
-        drop(packaged_path);
-        let directory = std::env::var_os("CLASH_VERGE_DEV_SERVICE_DIR")
-            .context("CLASH_VERGE_DEV_SERVICE_DIR is missing from the development session")?;
-        let directory = PathBuf::from(directory);
-        if !directory.is_absolute() {
-            bail!("CLASH_VERGE_DEV_SERVICE_DIR must be an absolute path");
-        }
-        Ok(directory.join(file_name))
+fn uninstaller_tool_path(packaged_path: impl FnOnce() -> Result<PathBuf>) -> Result<PathBuf> {
+    let uninstall_path = packaged_path()?;
+    if !uninstall_path.exists() {
+        bail!(format!("uninstaller not found: {uninstall_path:?}"));
     }
-
-    #[cfg(not(feature = "verge-dev"))]
-    {
-        let _ = file_name;
-        packaged_path()
-    }
+    Ok(uninstall_path)
 }
 
 #[cfg(target_os = "windows")]
-fn uninstall_service() -> Result<()> {
-    logging!(info, Type::Service, "uninstall service");
-
+pub(super) fn run_maybe_elevated(program: &Path, hide_window: bool) -> Result<std::process::ExitStatus> {
     use deelevate::{PrivilegeLevel, Token};
     use runas::Command as RunasCommand;
     use std::os::windows::process::CommandExt as _;
 
-    let uninstall_path = packaged_service_tool_path("clash-verge-service-uninstall.exe", || {
-        Ok(dirs::service_path()?.with_file_name("clash-verge-service-uninstall.exe"))
-    })?;
-
-    if !uninstall_path.exists() {
-        bail!(format!("uninstaller not found: {uninstall_path:?}"));
-    }
-
     let token = Token::with_current_process()?;
     let level = token.privilege_level()?;
     let status = match level {
-        PrivilegeLevel::NotPrivileged => RunasCommand::new(uninstall_path).show(false).status()?,
-        _ => StdCommand::new(uninstall_path).creation_flags(0x08000000).status()?,
+        PrivilegeLevel::NotPrivileged => {
+            let mut command = RunasCommand::new(program);
+            if hide_window {
+                command.show(false);
+            }
+            command.status()?
+        }
+        _ => {
+            let mut command = StdCommand::new(program);
+            if hide_window {
+                // 0x08000000 is CREATE_NO_WINDOW, the direct counterpart of runas's show(false).
+                command.creation_flags(0x08000000);
+            }
+            command.status()?
+        }
     };
+    Ok(status)
+}
 
+fn ensure_uninstall_success(status: &std::process::ExitStatus) -> Result<()> {
     if !status.success() {
         bail!(
             "failed to uninstall service with status {}",
             status.code().unwrap_or(-1)
         );
     }
-
     Ok(())
 }
 
 #[cfg(target_os = "windows")]
-fn install_service() -> Result<()> {
-    use std::process::Output;
-    logging!(info, Type::Service, "install service");
+fn uninstall_service() -> Result<()> {
+    logging!(info, Type::Service, "uninstall service");
 
-    use deelevate::{PrivilegeLevel, Token};
-    use runas::Command as RunasCommand;
-    use std::os::windows::process::CommandExt as _;
+    let uninstall_path =
+        uninstaller_tool_path(|| Ok(dirs::service_path()?.with_file_name("clash-verge-service-uninstall.exe")))?;
 
-    let install_path = packaged_service_tool_path("clash-verge-service-install.exe", || {
-        Ok(dirs::service_path()?.with_file_name("clash-verge-service-install.exe"))
-    })?;
-
-    if !install_path.exists() {
-        bail!(format!("installer not found: {install_path:?}"));
-    }
-
-    let token = Token::with_current_process()?;
-    let level = token.privilege_level()?;
-    let output = match level {
-        PrivilegeLevel::NotPrivileged => {
-            let status = RunasCommand::new(&install_path).show(false).status()?;
-            Output {
-                status,
-                stdout: Vec::new(),
-                stderr: Vec::new(),
-            }
-        }
-        _ => {
-            // StdCommand returns Output directly
-            StdCommand::new(&install_path).creation_flags(0x08000000).output()?
-        }
-    };
-
-    if let Some((code, err)) = check_output_error(&output) {
-        logging!(
-            error,
-            Type::Service,
-            "failed to install service code: {}, details: {}",
-            code,
-            err
-        );
-        bail!("failed to install service code: {}, details: {}", code, err);
-    }
-
-    Ok(())
+    let status = run_maybe_elevated(&uninstall_path, true)?;
+    ensure_uninstall_success(&status)
 }
 
 #[cfg(target_os = "linux")]
 fn uninstall_service() -> Result<()> {
     logging!(info, Type::Service, "uninstall service");
 
-    let uninstall_path = packaged_service_tool_path("clash-verge-service-uninstall", || {
+    let uninstall_path = uninstaller_tool_path(|| {
         Ok(tauri::utils::platform::current_exe()?.with_file_name("clash-verge-service-uninstall"))
     })?;
-
-    if !uninstall_path.exists() {
-        bail!(format!("uninstaller not found: {uninstall_path:?}"));
-    }
 
     let elevator = crate::utils::help::linux_elevator();
     let status = if linux_running_as_root() {
@@ -606,7 +453,6 @@ fn uninstall_service() -> Result<()> {
             .arg(&uninstall_path)
             .status()?;
 
-        // 如果 pkexec 执行失败，回退到 sudo
         if !result.success() && elevator.contains("pkexec") {
             logging!(
                 warn,
@@ -626,63 +472,7 @@ fn uninstall_service() -> Result<()> {
         status.code().unwrap_or(-1)
     );
 
-    if !status.success() {
-        bail!(
-            "failed to uninstall service with status {}",
-            status.code().unwrap_or(-1)
-        );
-    }
-
-    Ok(())
-}
-
-#[cfg(target_os = "linux")]
-fn install_service() -> Result<()> {
-    logging!(info, Type::Service, "install service");
-
-    let install_path = packaged_service_tool_path("clash-verge-service-install", || {
-        Ok(tauri::utils::platform::current_exe()?.with_file_name("clash-verge-service-install"))
-    })?;
-
-    if !install_path.exists() {
-        bail!(format!("installer not found: {install_path:?}"));
-    }
-
-    let elevator = crate::utils::help::linux_elevator();
-    let output = if linux_running_as_root() {
-        StdCommand::new(&install_path).output()?
-    } else {
-        let result = StdCommand::new(&elevator)
-            .arg("--disable-internal-agent")
-            .arg(&install_path)
-            .output()?;
-
-        // 如果 pkexec 执行失败，回退到 sudo
-        if !result.status.success() && elevator.contains("pkexec") {
-            logging!(
-                warn,
-                Type::Service,
-                "pkexec failed with code {}, falling back to sudo",
-                result.status.code().unwrap_or(-1)
-            );
-            StdCommand::new("sudo").arg(&install_path).output()?
-        } else {
-            result
-        }
-    };
-
-    if let Some((code, err)) = check_output_error(&output) {
-        logging!(
-            error,
-            Type::Service,
-            "failed to install service code: {}, details: {}",
-            code,
-            err
-        );
-        bail!("failed to install service code: {}, details: {}", code, err);
-    }
-
-    Ok(())
+    ensure_uninstall_success(&status)
 }
 
 #[cfg(target_os = "linux")]
@@ -697,101 +487,63 @@ fn linux_running_as_root() -> bool {
 fn uninstall_service() -> Result<()> {
     logging!(info, Type::Service, "uninstall service");
 
-    let uninstall_path = packaged_service_tool_path("clash-verge-service-uninstall", || {
-        Ok(dirs::service_path()?.with_file_name("clash-verge-service-uninstall"))
-    })?;
+    let uninstall_path =
+        uninstaller_tool_path(|| Ok(dirs::service_path()?.with_file_name("clash-verge-service-uninstall")))?;
 
-    if !uninstall_path.exists() {
-        bail!(format!("uninstaller not found: {uninstall_path:?}"));
-    }
-
-    let uninstall_path = macos_service_tool_path(&uninstall_path)?;
     let uninstall_shell: String = uninstall_path.to_string_lossy().into_owned();
 
-    // clash_verge_i18n::sync_locale(Config::verge().await.latest_arc().language.as_deref());
-
     let prompt = clash_verge_i18n::t!("service.adminUninstallPrompt");
-    // 先清理服务残留,再执行卸载器。
     let uninstall_quoted = shell_single_quote(&uninstall_shell);
-    let shell = format!("cd /; {}; {uninstall_quoted}", macos_force_stop_core_shell());
+    let shell = format!("cd /; {uninstall_quoted}");
     let shell = escape_osascript_double_quoted_string(&shell);
     let command = format!(r#"do shell script "{shell}" with administrator privileges with prompt "{prompt}""#);
 
-    // logging!(debug, Type::Service, "uninstall command: {}", command);
+    let status = StdCommand::new("osascript").args(["-e", command.as_str()]).status()?;
 
-    let status = StdCommand::new("osascript").args(vec!["-e", &command]).status()?;
-
-    if !status.success() {
-        bail!(
-            "failed to uninstall service with status {}",
-            status.code().unwrap_or(-1)
-        );
-    }
-
-    Ok(())
+    ensure_uninstall_success(&status)
 }
 
-#[cfg(target_os = "macos")]
 fn install_service() -> Result<()> {
-    logging!(info, Type::Service, "install service");
+    use crate::config::IVerge;
 
-    let binary_path = packaged_service_tool_path("clash-verge-service", dirs::service_path)?;
-    let install_path = packaged_service_tool_path("clash-verge-service-install", || {
-        Ok(dirs::service_path()?.with_file_name("clash-verge-service-install"))
-    })?;
-
-    if !install_path.exists() {
-        bail!(format!("installer not found: {install_path:?}"));
+    let mut cores = Vec::new();
+    for core in IVerge::VALID_CLASH_CORES {
+        let path = dirs::clash_core_path(core)?;
+        if *core == IVerge::BUNDLED_CLASH_CORE || path.is_file() {
+            cores.push(clash_verge_service_ipc::management::CoreSource {
+                name: format!("{core}{}", std::env::consts::EXE_SUFFIX),
+                path,
+            });
+        }
     }
-
-    macos_service_tool_path(&binary_path)?;
-    let install_path = macos_service_tool_path(&install_path)?;
-
-    // clash_verge_i18n::sync_locale(Config::verge().await.latest_arc().language.as_deref());
-
-    let gid = tauri_plugin_clash_verge_sysinfo::current_gid();
-    let prompt = clash_verge_i18n::t!("service.adminInstallPrompt");
-    let shell = macos_install_shell(&install_path, gid);
-    let shell = escape_osascript_double_quoted_string(&shell);
-    let command = format!(r#"do shell script "{shell}" with administrator privileges with prompt "{prompt}""#);
-
-    let output = StdCommand::new("osascript").args(vec!["-e", &command]).output()?;
-    if let Some((code, err)) = check_output_error(&output) {
-        logging!(
-            error,
-            Type::Service,
-            "failed to install service code: {}, details: {}",
-            code,
-            err
-        );
-        bail!("failed to install service code: {}, details: {}", code, err);
-    }
-
-    Ok(())
+    invoke_service_install(&cores, false)
 }
 
-fn check_output_error(output: &std::process::Output) -> Option<(i32, Cow<'_, str>)> {
-    if output.status.success() {
-        return None;
-    }
-    let code = output.status.code().unwrap_or(-1);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    if !stderr.is_empty() {
-        return Some((code, stderr));
-    }
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    if !stdout.is_empty() {
-        return Some((code, stdout));
-    }
-    Some((code, Cow::Borrowed("Unknown error")))
+fn invoke_service_install(cores: &[clash_verge_service_ipc::management::CoreSource], core_only: bool) -> Result<()> {
+    let name = format!("clash-verge-service-install{}", std::env::consts::EXE_SUFFIX);
+    #[cfg(target_os = "linux")]
+    let installer = tauri::utils::platform::current_exe()?.with_file_name(&name);
+    #[cfg(not(target_os = "linux"))]
+    let installer = dirs::service_path()?.with_file_name(&name);
+    #[cfg(unix)]
+    let gid = Some(tauri_plugin_clash_verge_sysinfo::current_gid());
+    #[cfg(windows)]
+    let gid = None;
+    clash_verge_service_ipc::management::install(
+        &installer,
+        cores,
+        core_only,
+        gid,
+        &clash_verge_i18n::t!("service.adminInstallPrompt"),
+    )
 }
 
 fn reinstall_service() -> Result<()> {
     logging!(info, Type::Service, "reinstall service");
+    // The installer replaces an existing registration and its cores in one elevation.
     install_service()
 }
 
-/// 强制重装服务（UI修复按钮）
 fn force_reinstall_service() -> Result<()> {
     logging!(info, Type::Service, "用户请求强制重装服务");
     install_service().map_err(|err| {
@@ -801,167 +553,45 @@ fn force_reinstall_service() -> Result<()> {
 }
 
 /// Publishes a core into the Service's approved directory through the elevated installer.
-///
-/// The Service only executes administrator-approved copies from its own directory, never the file
-/// beside the app, so a freshly replaced core has to be handed over before a service-mode restart
-/// asks for it. The digest pins the exact bytes being attested: it rides the elevated process's
-/// command line, which no other local account can alter, so a file swapped on disk after this
-/// hash was computed is refused by the installer instead of published.
 pub fn stage_approved_core(core_path: &Path) -> Result<()> {
     tokio::task::block_in_place(|| {
-        let digest = sha256_hex(core_path)?;
-        run_core_install(core_path, &digest)
+        invoke_service_install(
+            &[clash_verge_service_ipc::management::CoreSource {
+                name: core_path
+                    .file_name()
+                    .context("core has no filename")?
+                    .to_string_lossy()
+                    .into_owned(),
+                path: core_path.to_path_buf(),
+            }],
+            true,
+        )
     })
 }
 
-fn sha256_hex(path: &Path) -> Result<String> {
-    use sha2::{Digest as _, Sha256};
-    use std::io::Read as _;
-
-    let mut file = std::fs::File::open(path).with_context(|| format!("failed to open {path:?} for hashing"))?;
-    let mut hasher = Sha256::new();
-    let mut buffer = vec![0_u8; 64 * 1024].into_boxed_slice();
-    loop {
-        let read = file
-            .read(&mut buffer)
-            .with_context(|| format!("failed to read {path:?}"))?;
-        if read == 0 {
-            break;
-        }
-        hasher.update(&buffer[..read]);
+/// Stages a downloaded core unless the Service already approved these exact bytes.
+pub async fn ensure_approved_core(core_path: &Path) -> Result<()> {
+    let name = core_path
+        .file_name()
+        .context("core has no filename")?
+        .to_string_lossy()
+        .into_owned();
+    let source = core_path.to_path_buf();
+    let sha256 =
+        tokio::task::spawn_blocking(move || clash_verge_service_ipc::management::sha256_file(&source)).await??;
+    let required = [clash_verge_service_ipc::CoreRequirement {
+        name,
+        sha256: Some(sha256),
+    }];
+    if clash_verge_service_ipc::inspect_installation(&required)
+        .await
+        .is_ok_and(|status| status.satisfies(&required))
+    {
+        return Ok(());
     }
-    Ok(hasher.finalize().iter().map(|byte| format!("{byte:02x}")).collect())
+    stage_approved_core(core_path)
 }
 
-#[cfg(target_os = "windows")]
-fn run_core_install(core_path: &Path, sha256_hex: &str) -> Result<()> {
-    use deelevate::{PrivilegeLevel, Token};
-    use runas::Command as RunasCommand;
-    use std::os::windows::process::CommandExt as _;
-    use std::process::Output;
-
-    let install_path = packaged_service_tool_path("clash-verge-service-install.exe", || {
-        Ok(dirs::service_path()?.with_file_name("clash-verge-service-install.exe"))
-    })?;
-    if !install_path.exists() {
-        bail!(format!("installer not found: {install_path:?}"));
-    }
-
-    let token = Token::with_current_process()?;
-    let output = match token.privilege_level()? {
-        PrivilegeLevel::NotPrivileged => {
-            let status = RunasCommand::new(&install_path)
-                .arg("--install-core")
-                .arg(core_path)
-                .arg("--sha256")
-                .arg(sha256_hex)
-                .show(false)
-                .status()?;
-            Output {
-                status,
-                stdout: Vec::new(),
-                stderr: Vec::new(),
-            }
-        }
-        _ => StdCommand::new(&install_path)
-            .creation_flags(0x08000000)
-            .arg("--install-core")
-            .arg(core_path)
-            .arg("--sha256")
-            .arg(sha256_hex)
-            .output()?,
-    };
-
-    if let Some((code, err)) = check_output_error(&output) {
-        bail!("failed to stage the core for the service, code {code}: {err}");
-    }
-    Ok(())
-}
-
-#[cfg(target_os = "linux")]
-fn run_core_install(core_path: &Path, sha256_hex: &str) -> Result<()> {
-    let install_path = packaged_service_tool_path("clash-verge-service-install", || {
-        Ok(tauri::utils::platform::current_exe()?.with_file_name("clash-verge-service-install"))
-    })?;
-    if !install_path.exists() {
-        bail!(format!("installer not found: {install_path:?}"));
-    }
-
-    let core_argument = core_path.as_os_str();
-    let output = if linux_running_as_root() {
-        StdCommand::new(&install_path)
-            .arg("--install-core")
-            .arg(core_argument)
-            .arg("--sha256")
-            .arg(sha256_hex)
-            .output()?
-    } else {
-        let elevator = crate::utils::help::linux_elevator();
-        let mut elevated = StdCommand::new(&elevator);
-        // pkexec-only option; other elevators such as sudo reject unknown flags outright.
-        if elevator.contains("pkexec") {
-            elevated.arg("--disable-internal-agent");
-        }
-        let result = elevated
-            .arg(&install_path)
-            .arg("--install-core")
-            .arg(core_argument)
-            .arg("--sha256")
-            .arg(sha256_hex)
-            .output()?;
-        if !result.status.success() && elevator.contains("pkexec") {
-            logging!(
-                warn,
-                Type::Service,
-                "pkexec failed with code {}, falling back to sudo",
-                result.status.code().unwrap_or(-1)
-            );
-            StdCommand::new("sudo")
-                .arg(&install_path)
-                .arg("--install-core")
-                .arg(core_argument)
-                .arg("--sha256")
-                .arg(sha256_hex)
-                .output()?
-        } else {
-            result
-        }
-    };
-
-    if let Some((code, err)) = check_output_error(&output) {
-        bail!("failed to stage the core for the service, code {code}: {err}");
-    }
-    Ok(())
-}
-
-#[cfg(target_os = "macos")]
-fn run_core_install(core_path: &Path, sha256_hex: &str) -> Result<()> {
-    let install_path = packaged_service_tool_path("clash-verge-service-install", || {
-        Ok(dirs::service_path()?.with_file_name("clash-verge-service-install"))
-    })?;
-    if !install_path.exists() {
-        bail!(format!("installer not found: {install_path:?}"));
-    }
-    let install_path = macos_service_tool_path(&install_path)?;
-
-    let prompt = clash_verge_i18n::t!("service.adminInstallPrompt");
-    let shell = format!(
-        "cd /; {} --install-core {} --sha256 {}",
-        shell_single_quote(&install_path.to_string_lossy()),
-        shell_single_quote(&core_path.to_string_lossy()),
-        shell_single_quote(sha256_hex),
-    );
-    let shell = escape_osascript_double_quoted_string(&shell);
-    let command = format!(r#"do shell script "{shell}" with administrator privileges with prompt "{prompt}""#);
-
-    let output = StdCommand::new("osascript").args(["-e", &command]).output()?;
-    if let Some((code, err)) = check_output_error(&output) {
-        bail!("failed to stage the core for the service, code {code}: {err}");
-    }
-    Ok(())
-}
-
-/// Dispatches a privileged platform operation on a blocking thread.
 pub(crate) fn run_privileged_service_action(action: PendingAction) -> Result<()> {
     let (operation, label): (fn() -> Result<()>, &'static str) = match action {
         PendingAction::Install => (install_service, "install service"),
@@ -972,18 +602,35 @@ pub(crate) fn run_privileged_service_action(action: PendingAction) -> Result<()>
     tokio::task::block_in_place(operation).with_context(|| format!("{label} failed"))
 }
 
-/// Builds the same runtime bundle description for both service start and staging.
 async fn collect_service_runtime_bundle(config_file: &Path) -> Result<RuntimeBundle> {
     let verge_config = Config::verge().await;
     let clash_core = verge_config.latest_arc().get_valid_clash_core();
     drop(verge_config);
 
-    let bin_ext = if cfg!(windows) { ".exe" } else { "" };
-    let bin_path = service_core_path(&clash_core, bin_ext)?;
-    collect_runtime_bundle(config_file, &bin_path).await
+    let bin_path = dirs::clash_core_path(&clash_core)?;
+    let plan = collect_runtime_bundle(config_file).await?;
+    Ok(RuntimeBundle {
+        yaml: mihomo_yaml::serialize(&plan.config).context("failed to serialize service runtime config")?,
+        assets: plan
+            .assets
+            .into_iter()
+            .map(|asset| RuntimeAsset {
+                source: asset.source,
+                destination: asset.destination.into(),
+            })
+            .collect(),
+        remote_providers: plan
+            .remote_providers
+            .into_iter()
+            .map(|provider| RemoteProvider {
+                destination: provider.destination.into(),
+                url: provider.url,
+            })
+            .collect(),
+        core_path: bin_path.to_string_lossy().into_owned(),
+    })
 }
 
-/// A staging response whose refusal code tells callers whether a fresh start can help.
 pub(super) enum StageRequest {
     Refused { code: u16, message: String },
     Answered(StageRuntimeOutcome),
@@ -1017,17 +664,54 @@ pub(super) async fn stage_runtime_by_service(config_file: &Path) -> Result<Stage
         .context("Clash Verge Service 未返回运行时暂存结果")
 }
 
-/// 尝试使用服务启动core
+#[derive(Debug)]
+pub(super) struct ServiceStartRefusal {
+    pub code: u16,
+    pub core_path: String,
+    pub message: String,
+}
+
+impl std::fmt::Display for ServiceStartRefusal {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "failed to start Service core at {} (code {}): {}",
+            self.core_path, self.code, self.message
+        )
+    }
+}
+
+impl std::error::Error for ServiceStartRefusal {}
+
+fn record_service_start_refusal<E: RunStateEnv>(
+    store: &RunStateStore<E>,
+    refusal: ServiceStartRefusal,
+) -> anyhow::Error {
+    // A proxy clear failure is about the system network settings; repairing the service cannot fix it.
+    if store.state().mode == crate::core::manager::RunningMode::NotRunning
+        && refusal.code != ServiceErrorCode::ProxyClearFailed as u16
+    {
+        store.observe(ServiceHealth::Unavailable(refusal.to_string()));
+    }
+    refusal.into()
+}
+
+/// Sidecar stays blocked until a reinstall replaces the residual helper, so ask for repair.
+pub(super) fn record_residual_service(error: &anyhow::Error) {
+    if let Some(residual) = error.downcast_ref::<clash_verge_service_ipc::execution::ResidualServiceError>() {
+        RUN_STATE.observe(ServiceHealth::Unavailable(residual.to_string()));
+    }
+}
+
 #[tracing::instrument(skip_all, level = "info", fields(generation = tracing::field::Empty, staging = tracing::field::Empty, code = tracing::field::Empty, outcome = tracing::field::Empty))]
 pub(super) async fn start_with_existing_service(config_file: &Path) -> Result<()> {
     clear_active_service_session();
 
     let credentials = current_owner_credentials()?;
     let runtime = collect_service_runtime_bundle(config_file).await?;
-    let proposed_session_token = generate_service_session_token()?;
     let request = StartClashRequest {
         runtime,
-        proposed_session_token: proposed_session_token.clone(),
+        proposed_session_token: generate_service_session_token()?,
         macos_proxy: None,
     };
 
@@ -1051,28 +735,46 @@ pub(super) async fn start_with_existing_service(config_file: &Path) -> Result<()
             response.code,
             err_msg
         );
+        #[cfg(target_os = "windows")]
+        if response.code == ServiceErrorCode::InvalidInstallLocation as u16 {
+            PENDING_SERVICE_REPAIR_NOTICE.store(true, Ordering::Relaxed);
+            Handle::notice(NoticeStatus::ServiceCoreRepairRequired, "");
+        }
+        if response.code == ServiceErrorCode::AppDataRootNotOwned as u16 {
+            *PENDING_SERVICE_OWNER_NOTICE.lock() = app_data_owner_command(&credentials);
+            Handle::notice(NoticeStatus::ServiceCoreAppDataNotOwned, "");
+        }
         start_owner_monitor();
-        bail!(
-            "failed to start Service core at {}: {err_msg}",
-            request.runtime.core_path
-        );
+        return Err(record_service_start_refusal(
+            &RUN_STATE,
+            ServiceStartRefusal {
+                code: response.code,
+                core_path: request.runtime.core_path,
+                message: err_msg,
+            },
+        ));
     }
 
     let result = response.data.context("Clash Verge Service 未返回会话信息")?;
     tracing::Span::current().record("generation", result.session.generation);
-    let supports_runtime_staging = probe_runtime_staging_support().await;
-    tracing::Span::current().record("staging", supports_runtime_staging);
+    let capabilities = probe_service_capabilities().await;
+    tracing::Span::current().record("staging", capabilities.runtime_staging);
     *ACTIVE_SERVICE_SESSION.lock() = Some(ActiveServiceSession {
-        proof: OwnerSessionProof {
+        proof: Arc::new(OwnerSessionProof {
             generation: result.session.generation,
-            token: proposed_session_token,
-        },
-        supports_runtime_staging,
+            token: request.proposed_session_token,
+        }),
+        supports_runtime_staging: capabilities.runtime_staging,
+        supports_runtime_file_read: capabilities.runtime_file_read,
+        supports_runtime_geo_read: capabilities.runtime_geo_read,
     });
 
     // PAC follows the Running Mode; the caller opens it via `core_started(Service)`.
     start_owner_monitor();
     tracing::Span::current().record("outcome", "started");
+    PENDING_SERVICE_FALLBACK_NOTICE.lock().take();
+    PENDING_SERVICE_REPAIR_NOTICE.store(false, Ordering::Relaxed);
+    PENDING_SERVICE_OWNER_NOTICE.lock().take();
     logging!(
         info,
         Type::Service,
@@ -1082,7 +784,6 @@ pub(super) async fn start_with_existing_service(config_file: &Path) -> Result<()
     Ok(())
 }
 
-// 以服务启动core
 pub(super) async fn run_core_by_service(config_file: &Path) -> Result<()> {
     SERVICE_MANAGER.refresh().await?;
 
@@ -1105,7 +806,6 @@ where
 }
 
 pub(super) async fn get_clash_logs_by_service() -> Result<Vec<String>> {
-    // Frontend-polled: no per-call logging here.
     let credentials = current_owner_credentials()?;
     let (generation, response) = capture_generation_before(&OWNER_MONITOR_GENERATION, || {
         clash_verge_service_ipc::get_clash_logs(&credentials)
@@ -1115,7 +815,7 @@ pub(super) async fn get_clash_logs_by_service() -> Result<Vec<String>> {
 
     if response.code > 0 {
         if response.code == clash_verge_service_ipc::ServiceErrorCode::NotActive as u16 {
-            recover_after_owner_loss(generation, OwnerRecoveryReason::Displaced).await;
+            recover_after_owner_loss(generation, OwnerRecoveryReason::Displaced, None).await;
         }
         let err_msg = response.message;
         bail!(err_msg);
@@ -1133,22 +833,518 @@ pub(crate) async fn get_clash_log_snapshot_by_service() -> Result<String> {
     let response = response.context("无法连接到Clash Verge Service")?;
     if response.code > 0 {
         if response.code == clash_verge_service_ipc::ServiceErrorCode::NotActive as u16 {
-            recover_after_owner_loss(generation, OwnerRecoveryReason::Displaced).await;
+            recover_after_owner_loss(generation, OwnerRecoveryReason::Displaced, None).await;
         }
         bail!(response.message);
     }
     let encoded = response.data.context("服务未返回核心日志快照")?;
-    if encoded.len() % 2 != 0 {
-        bail!("服务返回了无效的核心日志快照");
-    }
-    let mut content = Vec::with_capacity(encoded.len() / 2);
-    for offset in (0..encoded.len()).step_by(2) {
-        content.push(u8::from_str_radix(&encoded[offset..offset + 2], 16).context("服务返回了无效的核心日志快照")?);
-    }
-    Ok(String::from_utf8_lossy(&content).into_owned())
+    let content = decode_hex(&encoded).context("服务返回了无效的核心日志快照")?;
+    Ok(String::from_utf8_lossy_owned(content))
 }
 
-/// 通过服务停止core
+fn decode_hex(encoded: &str) -> Result<Vec<u8>> {
+    if !encoded.len().is_multiple_of(2) {
+        bail!("hex payload has an odd length");
+    }
+    (0..encoded.len())
+        .step_by(2)
+        .map(|offset| u8::from_str_radix(&encoded[offset..offset + 2], 16).context("hex payload is malformed"))
+        .collect()
+}
+
+static PROVIDER_SYNC_REQUESTS: LazyLock<Arc<Mailbox<Option<Instant>>>> = LazyLock::new(|| {
+    AsyncHandler::start_driver(scheduled_task::new(ProviderSchedule::default(), |_| {
+        sync_runtime_providers_by_service()
+    }))
+});
+static SYNC_TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+const RUNTIME_PROVIDER_SYNC_ATTEMPTS: u32 = 4;
+const CONTENT_COMPARE_CHUNK: usize = 64 * 1024;
+
+pub(crate) fn request_runtime_provider_sync(delay: Duration) {
+    let due = Instant::now() + delay;
+    PROVIDER_SYNC_REQUESTS.update(|pending| {
+        if pending.is_some_and(|current| current <= due) {
+            return false;
+        }
+        *pending = Some(due);
+        true
+    });
+}
+
+#[derive(Default)]
+struct ProviderSchedule {
+    requested: Option<Instant>,
+    retry: Option<(Instant, u32)>,
+}
+
+impl ScheduledTask for ProviderSchedule {
+    type Input = Option<Instant>;
+    type Work = u32;
+    type Output = Result<ProviderSync>;
+
+    fn on_input(&mut self, requested: Self::Input, _: Instant) {
+        if let Some(requested) = requested {
+            self.requested = Some(self.requested.map_or(requested, |current| current.min(requested)));
+        }
+    }
+
+    fn next(&mut self, now: Instant) -> Next<u32> {
+        let Some(due) = self.requested.into_iter().chain(self.retry.map(|(due, _)| due)).min() else {
+            return Next::Idle;
+        };
+        if due > now {
+            return Next::At(due);
+        }
+
+        let retry_attempt = self
+            .retry
+            .take_if(|(due, _)| *due <= now)
+            .map_or(1, |(_, attempt)| attempt);
+        let fresh_request = self.requested.take_if(|due| *due <= now).is_some();
+        Next::Run(if fresh_request { 1 } else { retry_attempt })
+    }
+
+    fn finished(&mut self, attempt: u32, result: std::thread::Result<Self::Output>, now: Instant) {
+        match result {
+            Ok(Ok(ProviderSync { pending: 0, .. })) => self.retry = None,
+            Ok(Ok(ProviderSync { pending, .. })) if attempt < RUNTIME_PROVIDER_SYNC_ATTEMPTS => {
+                logging!(
+                    info,
+                    Type::Service,
+                    "{pending} provider caches are not ready yet; retrying"
+                );
+                self.retry = Some((now + constants::timing::RUNTIME_PROVIDER_SYNC_RETRY_DELAY, attempt + 1));
+            }
+            Ok(Ok(ProviderSync { pending, .. })) => {
+                logging!(warn, Type::Service, "{pending} provider caches were not synced");
+            }
+            Ok(Err(error)) => {
+                logging!(
+                    warn,
+                    Type::Service,
+                    "failed to sync provider caches from the service: {error:#}"
+                );
+            }
+            Err(_) => logging!(error, Type::Service, "provider cache sync panicked"),
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+struct ProviderSync {
+    synced: usize,
+    pending: usize,
+}
+
+struct FetchedCache {
+    declared: RemoteProviderRef,
+    temp: PathBuf,
+    identity: FileIdentity,
+}
+
+#[tracing::instrument(level = "info", fields(synced = tracing::field::Empty, pending = tracing::field::Empty))]
+async fn sync_runtime_providers_by_service() -> Result<ProviderSync> {
+    if !active_service_supports_runtime_file_read() {
+        return Ok(ProviderSync::default());
+    }
+    let credentials = current_owner_credentials()?;
+    let session = active_service_session()?;
+    let app_dir = dirs::app_home_dir()?;
+    let runtime = Config::runtime().await;
+    let mut outcome = ProviderSync::default();
+
+    let loaded_before = provider_load_times().await;
+    let mut fetched = Vec::new();
+    for declared in applied_remote_providers(&runtime, &app_dir)? {
+        let (temp, file) = match create_sync_temp(&app_dir.join(declared.destination.as_str())).await {
+            Ok(created) => created,
+            Err(error) => {
+                logging!(warn, Type::Service, "{error:#}");
+                outcome.pending += 1;
+                continue;
+            }
+        };
+        match fetch_runtime_file(&credentials, &session, &declared.destination, file).await {
+            Ok(Fetch::Complete(identity)) => fetched.push(FetchedCache {
+                declared,
+                temp,
+                identity,
+            }),
+            Ok(Fetch::NotReady) => {
+                outcome.pending += 1;
+                remove_temp(&temp).await;
+            }
+            Ok(Fetch::SessionLost) => {
+                remove_temp(&temp).await;
+                discard_fetched(fetched).await;
+                bail!("the service session ended while provider caches were being read");
+            }
+            Err(error) => {
+                logging!(
+                    warn,
+                    Type::Service,
+                    "failed to read provider cache {} into {}: {error:#}",
+                    declared.destination,
+                    temp.display()
+                );
+                outcome.pending += 1;
+                remove_temp(&temp).await;
+            }
+        }
+    }
+
+    let (loaded_before, loaded_after) = match (loaded_before, provider_load_times().await) {
+        (Ok(before), Ok(after)) => (before, after),
+        (Err(error), _) | (_, Err(error)) => {
+            logging!(warn, Type::Service, "provider caches were not synced: {error:#}");
+            outcome.pending += fetched.len();
+            discard_fetched(fetched).await;
+            return Ok(outcome);
+        }
+    };
+    let mut ready = Vec::new();
+    for cache in fetched {
+        let complete = cache.identity.provider_loaded(
+            &cache.declared,
+            &loaded_before,
+            &loaded_after,
+            constants::timing::RUNTIME_PROVIDER_SETTLE,
+        ) && match recheck_identity(&credentials, &session, &cache).await {
+            Ok(Fetch::Complete(_)) => true,
+            Ok(Fetch::NotReady) | Err(_) => false,
+            Ok(Fetch::SessionLost) => {
+                remove_temp(&cache.temp).await;
+                discard_fetched(ready).await;
+                bail!("the service session ended while provider caches were being verified");
+            }
+        };
+        if complete {
+            ready.push(cache);
+        } else {
+            outcome.pending += 1;
+            remove_temp(&cache.temp).await;
+        }
+    }
+
+    outcome.synced = publish_fetched(&app_dir, &runtime, &session, ready).await?;
+    tracing::Span::current().record("synced", outcome.synced);
+    tracing::Span::current().record("pending", outcome.pending);
+    Ok(outcome)
+}
+
+/// Pulls geo databases the service core rewrote, because validation reads the app dir.
+pub(crate) async fn sync_runtime_geo_by_service() {
+    if !active_service_supports_runtime_geo_read() {
+        return;
+    }
+    let (Ok(credentials), Ok(session), Ok(app_dir)) = (
+        current_owner_credentials(),
+        active_service_session(),
+        dirs::app_home_dir(),
+    ) else {
+        return;
+    };
+    for asset in GEO_ASSETS {
+        if let Err(error) = sync_runtime_geo(&credentials, &session, asset, &app_dir.join(asset)).await {
+            logging!(warn, Type::Service, "failed to sync geo database {asset}: {error:#}");
+        }
+    }
+}
+
+async fn sync_runtime_geo(
+    credentials: &OwnerCredentials,
+    session: &OwnerSessionProof,
+    asset: &str,
+    target: &Path,
+) -> Result<()> {
+    let Ok(local) = tokio::fs::metadata(target).await else {
+        return Ok(());
+    };
+    let request = RuntimeFileRequest {
+        destination: asset.to_owned(),
+        offset: u64::MAX,
+    };
+    let Some(RuntimeFileOutcome::Chunk {
+        mtime_ns: Some(runtime_mtime_ns),
+        ..
+    }) = read_chunk(credentials, session, &request).await?
+    else {
+        return Ok(());
+    };
+    // A newer local file is a change the next staging still has to copy into the runtime.
+    if UNIX_EPOCH + Duration::from_nanos(runtime_mtime_ns) <= local.modified()? {
+        return Ok(());
+    }
+    let (temp, file) = create_sync_temp(target).await?;
+    let result = async {
+        if let Fetch::Complete(FileIdentity {
+            mtime_ns: Some(mtime_ns),
+            ..
+        }) = fetch_runtime_file(credentials, session, asset, file).await?
+        {
+            // Matching the runtime copy's time lets the service skip copying these bytes straight back.
+            std::fs::File::options()
+                .write(true)
+                .open(&temp)?
+                .set_modified(UNIX_EPOCH + Duration::from_nanos(mtime_ns))?;
+            tokio::fs::rename(&temp, target).await?;
+        }
+        anyhow::Ok(())
+    }
+    .await;
+    remove_temp(&temp).await;
+    result
+}
+
+// The on-disk YAML may describe a rejected apply; use the committed runtime.
+fn applied_remote_providers(runtime: &Draft<IRuntime>, app_dir: &Path) -> Result<Vec<RemoteProviderRef>> {
+    let applied = runtime.data_arc();
+    match applied.config.as_ref() {
+        Some(config) => remote_providers_of(config, app_dir).map_err(Into::into),
+        None => Ok(Vec::new()),
+    }
+}
+
+// Hold the lifecycle lock through publication to exclude mode and config switches.
+async fn publish_fetched(
+    app_dir: &Path,
+    runtime: &Draft<IRuntime>,
+    session: &OwnerSessionProof,
+    fetched: Vec<FetchedCache>,
+) -> Result<usize> {
+    let manager = CoreManager::global();
+    let _lifecycle = manager.lifecycle_lock.lock().await;
+    let unchanged = matches!(*manager.get_running_mode(), RunningMode::Service)
+        && active_service_session().is_ok_and(|current| *current == *session);
+    let declared = if unchanged {
+        match applied_remote_providers(runtime, app_dir) {
+            Ok(declared) => declared,
+            Err(error) => {
+                discard_fetched(fetched).await;
+                return Err(error);
+            }
+        }
+    } else {
+        Vec::new()
+    };
+    let mut synced = 0;
+    for cache in fetched {
+        let target = app_dir.join(cache.declared.destination.as_str());
+        if !declared.contains(&cache.declared) || same_contents(&cache.temp, &target).await {
+            remove_temp(&cache.temp).await;
+            continue;
+        }
+        match tokio::fs::rename(&cache.temp, &target).await {
+            Ok(()) => synced += 1,
+            Err(error) => {
+                logging!(
+                    warn,
+                    Type::Service,
+                    "failed to rename provider cache {} to {}: {error}",
+                    cache.temp.display(),
+                    target.display()
+                );
+                remove_temp(&cache.temp).await;
+            }
+        }
+    }
+    Ok(synced)
+}
+
+enum Fetch {
+    Complete(FileIdentity),
+    NotReady,
+    SessionLost,
+}
+
+// mihomo rewrites caches in place; reject changing or recently modified files.
+async fn fetch_runtime_file(
+    credentials: &OwnerCredentials,
+    session: &OwnerSessionProof,
+    destination: &str,
+    mut file: tokio::fs::File,
+) -> Result<Fetch> {
+    use tokio::io::AsyncWriteExt as _;
+
+    let mut read = FileRead::default();
+    let mut request = RuntimeFileRequest {
+        destination: destination.to_owned(),
+        offset: 0,
+    };
+    loop {
+        request.offset = read.offset();
+        let Some(chunk) = read_chunk(credentials, session, &request).await? else {
+            return Ok(Fetch::SessionLost);
+        };
+        let RuntimeFileOutcome::Chunk { hex, len, mtime_ns } = chunk else {
+            return Ok(Fetch::NotReady);
+        };
+        let identity = FileIdentity { len, mtime_ns };
+        match read.observe(identity, constants::timing::RUNTIME_PROVIDER_SETTLE, now_ns) {
+            ChunkAction::NotReady => return Ok(Fetch::NotReady),
+            ChunkAction::Complete => {
+                file.flush().await?;
+                return Ok(Fetch::Complete(identity));
+            }
+            ChunkAction::Write => {}
+        }
+        let chunk = decode_hex(&hex).context("服务返回了无效的运行时文件")?;
+        if chunk.is_empty() {
+            bail!("the service returned an empty chunk before the end of the file");
+        }
+        file.write_all(&chunk).await?;
+        if !read.record_write(chunk.len()) {
+            return Ok(Fetch::NotReady);
+        }
+    }
+}
+
+async fn recheck_identity(
+    credentials: &OwnerCredentials,
+    session: &OwnerSessionProof,
+    cache: &FetchedCache,
+) -> Result<Fetch> {
+    let request = RuntimeFileRequest {
+        destination: cache.declared.destination.as_str().to_owned(),
+        offset: cache.identity.len,
+    };
+    Ok(match read_chunk(credentials, session, &request).await? {
+        None => Fetch::SessionLost,
+        Some(RuntimeFileOutcome::Chunk { hex, len, mtime_ns })
+            if cache
+                .identity
+                .matches_eof(FileIdentity { len, mtime_ns }, hex.is_empty()) =>
+        {
+            Fetch::Complete(cache.identity)
+        }
+        Some(_) => Fetch::NotReady,
+    })
+}
+
+/// `None` means session loss, not an absent file.
+async fn read_chunk(
+    credentials: &OwnerCredentials,
+    session: &OwnerSessionProof,
+    request: &RuntimeFileRequest,
+) -> Result<Option<RuntimeFileOutcome>> {
+    let response = clash_verge_service_ipc::read_runtime_file(credentials, session, request)
+        .await
+        .context("无法连接到Clash Verge Service")?;
+    if response.code == ServiceErrorCode::NotActive as u16
+        || response.code == ServiceErrorCode::StaleOwnerSession as u16
+    {
+        return Ok(None);
+    }
+    if response.code > 0 {
+        bail!(response.message);
+    }
+    Ok(Some(response.data.context("服务未返回运行时文件")?))
+}
+
+// updatedAt changes after cache writes; compare it before and after readback.
+async fn provider_load_times() -> Result<ProviderLoadTimes> {
+    let mihomo = Handle::mihomo();
+    let (rules, proxies) = tokio::join!(mihomo.get_rule_providers(), mihomo.get_proxy_providers());
+    let rules = rules.map_err(|error| anyhow!("failed to query rule providers: {error}"))?;
+    let proxies = proxies.map_err(|error| anyhow!("failed to query proxy providers: {error}"))?;
+    let mut loaded = ProviderLoadTimes::new();
+    for (name, provider) in rules.providers {
+        loaded.insert(("rule-providers", name), epoch_nanos(&provider.updated_at));
+    }
+    for (name, provider) in proxies.providers {
+        loaded.insert(
+            ("proxy-providers", name),
+            provider.updated_at.as_deref().and_then(epoch_nanos),
+        );
+    }
+    Ok(loaded)
+}
+
+fn epoch_nanos(rfc3339: &str) -> Option<u64> {
+    let parsed = chrono::DateTime::parse_from_rfc3339(rfc3339).ok()?;
+    u64::try_from(parsed.timestamp_nanos_opt()?).ok()
+}
+
+fn now_ns() -> u128 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since_epoch| since_epoch.as_nanos())
+}
+
+// Exclusive creation protects existing files from truncation and cleanup.
+async fn create_sync_temp(target: &Path) -> Result<(PathBuf, tokio::fs::File)> {
+    if let Some(parent) = target.parent() {
+        tokio::fs::create_dir_all(parent)
+            .await
+            .with_context(|| format!("failed to create provider cache directory {}", parent.display()))?;
+    }
+    let name = target.file_name().map_or_default(|name| name.to_string_lossy());
+    use clash_verge_task::retry::{RetryError, RetryPolicy, retry};
+    retry(
+        RetryPolicy::fixed(std::num::NonZeroUsize::MIN.saturating_add(7), std::time::Duration::ZERO),
+        |_| async {
+            let sequence = SYNC_TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+            let temp = target.with_file_name(format!(".{name}.sync-{}-{sequence}.tmp", std::process::id()));
+            match tokio::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&temp)
+                .await
+            {
+                Ok(file) => Ok((temp, file)),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Err(RetryError::Retry(
+                    anyhow::anyhow!("no free temporary name beside {}", target.display()),
+                )),
+                Err(error) => Err(RetryError::Stop(
+                    anyhow::anyhow!(error).context(format!("failed to create {}", temp.display())),
+                )),
+            }
+        },
+    )
+    .await
+}
+
+async fn same_contents(temp: &Path, target: &Path) -> bool {
+    use tokio::io::AsyncReadExt as _;
+
+    let (Ok(mut left), Ok(mut right)) = (tokio::fs::File::open(temp).await, tokio::fs::File::open(target).await) else {
+        return false;
+    };
+    let (Ok(left_meta), Ok(right_meta)) = (left.metadata().await, right.metadata().await) else {
+        return false;
+    };
+    if left_meta.len() != right_meta.len() {
+        return false;
+    }
+    let mut remaining = left_meta.len();
+    let mut left_buf = vec![0_u8; CONTENT_COMPARE_CHUNK];
+    let mut right_buf = vec![0_u8; CONTENT_COMPARE_CHUNK];
+    while remaining > 0 {
+        let take = usize::try_from(remaining).map_or(CONTENT_COMPARE_CHUNK, |rest| rest.min(CONTENT_COMPARE_CHUNK));
+        if left.read_exact(&mut left_buf[..take]).await.is_err()
+            || right.read_exact(&mut right_buf[..take]).await.is_err()
+        {
+            return false;
+        }
+        if left_buf[..take] != right_buf[..take] {
+            return false;
+        }
+        remaining -= take as u64;
+    }
+    true
+}
+
+async fn remove_temp(temp: &Path) {
+    let _ = tokio::fs::remove_file(temp).await;
+}
+
+async fn discard_fetched(fetched: Vec<FetchedCache>) {
+    for cache in fetched {
+        remove_temp(&cache.temp).await;
+    }
+}
+
 #[tracing::instrument(skip_all, level = "info", fields(code = tracing::field::Empty, outcome = tracing::field::Empty))]
 pub(super) async fn stop_core_by_service() -> Result<()> {
     cancel_owner_monitors();
@@ -1254,9 +1450,11 @@ struct OwnerRecoveryPolicy {
     reset_system_proxy: bool,
 }
 
-const fn owner_recovery_policy(_reason: OwnerRecoveryReason, is_macos: bool) -> OwnerRecoveryPolicy {
+/// The macOS proxy is machine-wide and only the helper may write it, for the session it still
+/// honours; a displaced or unreachable owner must leave it alone.
+const fn owner_recovery_policy(reason: OwnerRecoveryReason, is_macos: bool) -> OwnerRecoveryPolicy {
     OwnerRecoveryPolicy {
-        reset_system_proxy: !is_macos,
+        reset_system_proxy: !is_macos || matches!(reason, OwnerRecoveryReason::SameOwnerFailure),
     }
 }
 
@@ -1268,60 +1466,106 @@ fn mark_service_unavailable_after_owner_loss<E: RunStateEnv>(store: &RunStateSto
     }
 }
 
-/// How often the owner monitor samples Service status.
 const OWNER_MONITOR_INTERVAL: Duration = Duration::from_secs(5);
 /// Mirrors `OwnerWatch`'s tolerance, for the log line only.
 const SUSTAINED_OWNER_SAMPLES: u8 = 3;
 
+static OWNER_MONITOR: LazyLock<watch::Sender<Option<u64>>> = LazyLock::new(|| {
+    let (sender, receiver) = watch::channel(None);
+    AsyncHandler::spawn(move || {
+        watch_task::run(receiver, monitor_owner, |generation| {
+            logging!(error, Type::Service, "owner monitor panicked (generation {generation})");
+        })
+    });
+    sender
+});
+
 fn start_owner_monitor() {
-    let generation = OWNER_MONITOR_GENERATION.fetch_add(1, Ordering::AcqRel) + 1;
-    AsyncHandler::spawn(move || async move {
-        logging!(debug, Type::Service, "owner monitor started (generation {generation})");
-        let mut watch = OwnerWatch::new();
-        loop {
-            tokio::time::sleep(OWNER_MONITOR_INTERVAL).await;
-            if OWNER_MONITOR_GENERATION.load(Ordering::Acquire) != generation {
-                logging!(
-                    debug,
-                    Type::Service,
-                    "owner monitor superseded (generation {generation})"
-                );
-                break;
-            }
-            if !matches!(*CoreManager::global().get_running_mode(), RunningMode::Service) {
-                logging!(
-                    debug,
-                    Type::Service,
-                    "owner monitor stopped; core no longer in service mode (generation {generation})"
-                );
-                break;
-            }
-
-            let sample = read_owner_sample().await;
-            let mut step = watch.observe(sample);
-            if matches!(step, OwnerStep::VerifyTransport) {
-                if watch.just_became_sustained() {
-                    logging!(
-                        warn,
-                        Type::Service,
-                        "service owner status unavailable for {SUSTAINED_OWNER_SAMPLES} samples (generation {generation}); \
-                         preserving local proxy state while the core endpoint still answers"
-                    );
-                }
-                let owner_endpoint_available = Handle::mihomo().get_version().await.is_ok();
-                step = watch.resolve_transport(owner_endpoint_available);
-            }
-
-            if let OwnerStep::Recover(reason) = step {
-                recover_after_owner_loss(generation, reason).await;
-                break;
-            }
-        }
+    OWNER_MONITOR.send_modify(|active| {
+        *active = Some(OWNER_MONITOR_GENERATION.fetch_add(1, Ordering::AcqRel).wrapping_add(1));
     });
 }
 
-/// Samples ownership, treating every unusable reply as unreadable.
-async fn read_owner_sample() -> OwnerSample {
+async fn monitor_owner(generation: u64, mut updates: watch::Receiver<Option<u64>>) {
+    logging!(debug, Type::Service, "owner monitor started (generation {generation})");
+    let mut watch = OwnerWatch::new();
+    let mut core_restarts = None;
+    loop {
+        let (step, status) = tokio::select! {
+            biased;
+            _ = updates.changed() => return,
+            result = async {
+                tokio::time::sleep(OWNER_MONITOR_INTERVAL).await;
+                if owner_monitor_generation() != generation
+                    || !matches!(*CoreManager::global().get_running_mode(), RunningMode::Service)
+                {
+                    return None;
+                }
+                Some(probe_owner(generation, &mut watch, &mut core_restarts).await)
+            } => match result {
+                Some(observation) => observation,
+                None => return,
+            }
+        };
+
+        if let OwnerStep::Recover(reason) = step {
+            recover_after_owner_loss(generation, reason, status.as_ref()).await;
+            return;
+        }
+    }
+}
+
+async fn probe_owner(
+    generation: u64,
+    watch: &mut OwnerWatch,
+    core_restarts: &mut Option<u32>,
+) -> (OwnerStep, Option<ServiceStatusSnapshot>) {
+    let (sample, status) = read_owner_sample().await;
+    if let Some(status) = &status {
+        log_core_restarts(core_restarts, status);
+    }
+    let mut step = watch.observe(sample);
+    if matches!(step, OwnerStep::VerifyTransport) {
+        if watch.just_became_sustained() {
+            logging!(
+                warn,
+                Type::Service,
+                "service owner status unavailable for {SUSTAINED_OWNER_SAMPLES} samples (generation {generation}); \
+                 preserving local proxy state while the core endpoint still answers"
+            );
+        }
+        let owner_endpoint_available = Handle::mihomo().get_version().await.is_ok();
+        step = watch.resolve_transport(owner_endpoint_available);
+    }
+    (step, status)
+}
+
+fn log_core_restarts(seen: &mut Option<u32>, status: &ServiceStatusSnapshot) {
+    if seen.is_some_and(|seen| status.restart_count > seen) {
+        logging!(
+            warn,
+            Type::Service,
+            "service restarted the core ({} restarts so far); last exit: {}",
+            status.restart_count,
+            status.last_core_exit_reason.as_deref().unwrap_or("unknown")
+        );
+    }
+    *seen = Some(status.restart_count);
+}
+
+fn report_service_core_stopped(status: &ServiceStatusSnapshot) {
+    let detail = format!(
+        "service state {:?}, {} restarts, last exit: {}",
+        status.service_state,
+        status.restart_count,
+        status.last_core_exit_reason.as_deref().unwrap_or("none reported")
+    );
+    logging!(error, Type::Service, "service core stopped: {detail}");
+    CoreManager::global().record_startup_error(CoreFailure::ServiceCoreStopped(detail));
+    Handle::notice(NoticeStatus::CoreStartError, "");
+}
+
+async fn read_owner_sample() -> (OwnerSample, Option<ServiceStatusSnapshot>) {
     let response = match current_owner_credentials() {
         Ok(credentials) => clash_verge_service_ipc::get_status(&credentials).await,
         Err(error) => Err(error),
@@ -1331,12 +1575,12 @@ async fn read_owner_sample() -> OwnerSample {
         Ok(response) => response,
         Err(error) => {
             logging!(debug, Type::Service, "service owner status was unreadable: {error:#}");
-            return OwnerSample::Unreadable;
+            return (OwnerSample::Unreadable, None);
         }
     };
 
     if response.code == clash_verge_service_ipc::ServiceErrorCode::NotActive as u16 {
-        return OwnerSample::NotActive;
+        return (OwnerSample::NotActive, None);
     }
     if response.code != 0 {
         logging!(
@@ -1346,24 +1590,25 @@ async fn read_owner_sample() -> OwnerSample {
             response.code,
             response.message
         );
-        return OwnerSample::Unreadable;
+        return (OwnerSample::Unreadable, None);
     }
     let Some(status) = response.data else {
         logging!(debug, Type::Service, "service owner status omitted data");
-        return OwnerSample::Unreadable;
+        return (OwnerSample::Unreadable, None);
     };
 
     // A session that no longer matches is another owner's, whatever the flags say.
     if !session_matches_active_status(status.is_active, status.active_generation) {
-        return OwnerSample::NotActive;
+        return (OwnerSample::NotActive, None);
     }
 
-    OwnerSample::Status {
+    let sample = OwnerSample::Status {
         is_active: status.is_active,
         desired_core_should_be_running: status.desired_core_should_be_running,
         service_state: status.service_state,
         core_pid: status.core_pid,
-    }
+    };
+    (sample, Some(status))
 }
 
 fn session_matches_active_status(is_active: bool, active_generation: Option<u64>) -> bool {
@@ -1374,14 +1619,21 @@ fn session_matches_active_status(is_active: bool, active_generation: Option<u64>
 }
 
 fn cancel_owner_monitors() {
-    OWNER_MONITOR_GENERATION.fetch_add(1, Ordering::AcqRel);
+    OWNER_MONITOR.send_modify(|active| {
+        OWNER_MONITOR_GENERATION.fetch_add(1, Ordering::AcqRel);
+        *active = None;
+    });
 }
 
 pub(crate) fn owner_monitor_generation() -> u64 {
     OWNER_MONITOR_GENERATION.load(Ordering::Acquire)
 }
 
-async fn recover_after_owner_loss(generation: u64, reason: OwnerRecoveryReason) {
+async fn recover_after_owner_loss(
+    generation: u64,
+    reason: OwnerRecoveryReason,
+    status: Option<&ServiceStatusSnapshot>,
+) {
     let manager = CoreManager::global();
     if !matches!(*manager.get_running_mode(), RunningMode::Service) {
         return;
@@ -1397,6 +1649,10 @@ async fn recover_after_owner_loss(generation: u64, reason: OwnerRecoveryReason) 
         return;
     }
     recover_after_owner_loss_while_locked(reason).await;
+    // Still under the lifecycle lock, so a later start is the one that clears it.
+    if let (OwnerRecoveryReason::SameOwnerFailure, Some(status)) = (reason, status) {
+        report_service_core_stopped(status);
+    }
 }
 
 fn claim_owner_recovery_generation(generation: &AtomicU64, captured_generation: u64) -> Option<u64> {
@@ -1421,29 +1677,42 @@ async fn recover_after_owner_loss_while_locked(reason: OwnerRecoveryReason) {
     );
     mark_service_unavailable_after_owner_loss(&RUN_STATE, reason);
     proxy_control::stop_guard().await;
+    let policy = owner_recovery_policy(reason, cfg!(target_os = "macos"));
+    // Clear while still in Service mode with the session: on macOS it routes through the helper.
+    if policy.reset_system_proxy {
+        clear_proxy_after_owner_loss().await;
+    }
     clear_active_service_session();
     CoreManager::global().core_stopped();
-
-    if !owner_recovery_policy(reason, cfg!(target_os = "macos")).reset_system_proxy {
-        return;
+    // A displaced Service may still run TUN for its new owner, and DNS settings are system-wide.
+    #[cfg(target_os = "macos")]
+    if policy.reset_system_proxy {
+        crate::utils::resolve::dns::sync_public_dns().await;
     }
+}
 
-    let mut last_error = None;
-    for attempt in 1..=3 {
-        match proxy_control::clear().await {
-            Ok(()) => return,
-            Err(error) => {
+async fn clear_proxy_after_owner_loss() {
+    use clash_verge_task::retry::{RetryError, RetryPolicy, retry};
+    let result = retry(
+        RetryPolicy::fixed(
+            std::num::NonZeroUsize::MIN.saturating_add(2),
+            Duration::from_millis(100),
+        ),
+        |index| async move {
+            let attempt = index + 1;
+            proxy_control::clear().await.map_err(|error| {
                 logging!(
                     warn,
                     Type::Service,
                     "proxy clear attempt {attempt}/3 after owner loss failed: {error:#}"
                 );
-                last_error = Some(error);
-                tokio::time::sleep(Duration::from_millis(100)).await;
-            }
-        }
-    }
-    if let Some(error) = last_error {
+                RetryError::Retry(error)
+            })
+        },
+    )
+    .await;
+    if let Err(error) = result {
+        tokio::time::sleep(Duration::from_millis(100)).await;
         logging!(
             error,
             Type::Service,
@@ -1457,12 +1726,13 @@ async fn recover_after_owner_loss_while_locked(reason: OwnerRecoveryReason) {
 #[tracing::instrument(skip_all, level = "info", fields(attempts = tracing::field::Empty, interval_ms = tracing::field::Empty, outcome = tracing::field::Empty))]
 async fn wait_for_service_ipc() -> Result<()> {
     const CONTEXT: &str = "service IPC did not become available";
-    let config = ServiceManager::config();
+    const READY_ATTEMPTS: usize = 61;
+    const READY_INTERVAL: Duration = Duration::from_millis(500);
     let span = tracing::Span::current();
-    span.record("attempts", config.max_retries);
-    span.record("interval_ms", config.retry_delay.as_millis() as u64);
+    span.record("attempts", READY_ATTEMPTS);
+    span.record("interval_ms", READY_INTERVAL.as_millis() as u64);
 
-    match RUN_STATE.await_ready(config.max_retries, config.retry_delay).await {
+    match RUN_STATE.await_ready(READY_ATTEMPTS, READY_INTERVAL).await {
         Ok(_) => {
             tracing::Span::current().record("outcome", "ready");
             Ok(())
@@ -1516,7 +1786,7 @@ impl ServiceManager {
     }
 
     pub async fn detect_startup_status(&self) {
-        if cfg!(feature = "dev-sidecar") || ensure_compatible_service().is_err() {
+        if ensure_compatible_service().is_err() {
             RUN_STATE.accept_sidecar();
             return;
         }
@@ -1529,7 +1799,7 @@ impl ServiceManager {
 
     async fn run_operation(&self, operation: impl Future<Output = Result<()>>) -> Result<()> {
         run_operation_and_then(&RUN_STATE, operation, || async {
-            if let Err(error) = Tray::global().update_menu().await {
+            if let Err(error) = Tray::global().update_part().await {
                 logging!(
                     warn,
                     Type::Service,
@@ -1546,15 +1816,15 @@ impl ServiceManager {
     }
 
     pub async fn handle_service_status(&self, status: ServiceStatus) -> Result<()> {
-        // Box the large operation future once instead of carrying it in every calling command.
         self.run_operation(Box::pin(self.apply_service_status(status))).await
     }
 
     async fn apply_service_status(&self, status: ServiceStatus) -> Result<()> {
         // Use the caller's action; a racing observation may clear the stored pending action.
         let Some(action) = requested_action(&status) else {
-            self.set_status(status.clone());
-            return report_non_actionable_status(status);
+            let reported = report_non_actionable_status(&status);
+            self.set_status(status);
+            return reported;
         };
         // Atomically record the request and capture the Sidecar allowance it clears.
         let sidecar_allowed_before = RUN_STATE.request_action(action);
@@ -1588,8 +1858,7 @@ async fn run_action_restoring_sidecar<E: RunStateEnv>(
     outcome
 }
 
-/// Explain a status that asks for no privileged action, refusing the ones we cannot act on.
-fn report_non_actionable_status(status: ServiceStatus) -> Result<()> {
+fn report_non_actionable_status(status: &ServiceStatus) -> Result<()> {
     match status {
         ServiceStatus::Checking => bail!("service status is still being checked"),
         ServiceStatus::Ready => logging!(info, Type::Service, "服务就绪，直接启动"),
@@ -1685,235 +1954,24 @@ pub static SERVICE_MANAGER: ServiceManager = ServiceManager;
 mod tests {
     use super::{
         ServiceHealth, ServiceStatus, capture_generation_before, claim_owner_recovery_generation,
-        generate_service_session_token, macos_install_shell, mark_service_unavailable_after_owner_loss,
-        owner_recovery_policy, service_core_path_for, session_matches_status,
+        generate_service_session_token, mark_service_unavailable_after_owner_loss, owner_recovery_policy,
+        session_matches_status,
     };
-    #[cfg(unix)]
-    use super::{service_core_path_for_with_publisher, service_tool_path_for};
     use crate::core::runstate::{FakeEnv, OwnerRecoveryReason, PendingAction, RunStateStore};
     use anyhow::bail;
     use clash_verge_service_ipc::OwnerSessionProof;
-    #[cfg(unix)]
-    use std::cell::Cell;
-    use std::{
-        path::{Path, PathBuf},
-        sync::atomic::{AtomicU64, Ordering},
-    };
+    use std::sync::atomic::{AtomicU64, Ordering};
 
-    /// A Run State backed by a scripted environment, so these tests never touch the global.
     fn fake_store() -> RunStateStore<FakeEnv> {
         RunStateStore::new(FakeEnv::new())
     }
 
-    /// The legacy single-slot view of a store, for assertions carried over from before the split.
     fn status_of(store: &RunStateStore<FakeEnv>) -> ServiceStatus {
         ServiceStatus::from_run_state(&store.state())
     }
 
     async fn status_of_settled(store: &RunStateStore<FakeEnv>) -> ServiceStatus {
         ServiceStatus::from_run_state(&store.settled().await)
-    }
-
-    static TEST_DIRECTORY_GENERATION: AtomicU64 = AtomicU64::new(0);
-
-    struct TestDirectory(PathBuf);
-
-    impl TestDirectory {
-        fn new(label: &str) -> anyhow::Result<Self> {
-            let generation = TEST_DIRECTORY_GENERATION.fetch_add(1, Ordering::Relaxed);
-            let path = std::env::temp_dir().join(format!(
-                "clash-verge-rev-service-{label}-{}-{generation}",
-                std::process::id()
-            ));
-            std::fs::create_dir(&path)?;
-            Ok(Self(path))
-        }
-
-        fn path(&self) -> &Path {
-            &self.0
-        }
-    }
-
-    impl Drop for TestDirectory {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-
-    fn staging_directory(home: &Path) -> PathBuf {
-        home.join("Applications/.clash-verge-rev-dev/service-core")
-    }
-
-    #[cfg(unix)]
-    fn service_tools_staging_directory(home: &Path) -> PathBuf {
-        home.join("Applications/.clash-verge-rev-dev/service-tools")
-    }
-
-    #[cfg(unix)]
-    fn staging_temporary_entries(home: &Path, core_name: &str) -> anyhow::Result<Vec<PathBuf>> {
-        let directory = staging_directory(home);
-        if !directory.exists() {
-            return Ok(Vec::new());
-        }
-        Ok(std::fs::read_dir(directory)?
-            .filter_map(Result::ok)
-            .map(|entry| entry.path())
-            .filter(|path| {
-                path.file_name()
-                    .and_then(|name| name.to_str())
-                    .is_some_and(|name| name.starts_with(&format!(".{core_name}.")) && name.ends_with(".tmp"))
-            })
-            .collect())
-    }
-
-    #[test]
-    fn nondevelopment_service_core_selection_preserves_sibling_without_staging() -> anyhow::Result<()> {
-        let root = TestDirectory::new("release-path")?;
-        let home = root.path().join("home");
-        let source = root.path().join("target/debug/verge-mihomo");
-
-        let selected = service_core_path_for(&source, Some(&home), false)?;
-
-        assert_eq!(selected, source);
-        assert!(!staging_directory(&home).exists());
-        Ok(())
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn development_service_core_uses_exact_layout_and_executable_bytes() -> anyhow::Result<()> {
-        use std::os::unix::fs::PermissionsExt as _;
-
-        let root = TestDirectory::new("development-path")?;
-        let home = root.path().join("home");
-        let source = root.path().join("verge-mihomo");
-        std::fs::write(&source, b"development core")?;
-
-        let selected = service_core_path_for(&source, Some(&home), true)?;
-
-        assert_eq!(
-            selected,
-            home.join("Applications/.clash-verge-rev-dev/service-core/verge-mihomo")
-        );
-        assert_eq!(std::fs::read(&selected)?, b"development core");
-        let metadata = std::fs::symlink_metadata(&selected)?;
-        assert!(metadata.file_type().is_file());
-        assert_ne!(metadata.permissions().mode() & 0o111, 0);
-        Ok(())
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn development_service_tool_uses_safe_layout_and_executable_bytes() -> anyhow::Result<()> {
-        use std::os::unix::fs::PermissionsExt as _;
-
-        let root = TestDirectory::new("development-service-tool")?;
-        let home = root.path().join("home");
-        let source = root.path().join("clash-verge-service-install");
-        std::fs::write(&source, b"development installer")?;
-
-        let selected = service_tool_path_for(&source, Some(&home), true)?;
-
-        assert_eq!(
-            selected,
-            service_tools_staging_directory(&home).join("clash-verge-service-install")
-        );
-        assert_eq!(std::fs::read(&selected)?, b"development installer");
-        assert_ne!(std::fs::metadata(&selected)?.permissions().mode() & 0o111, 0);
-        Ok(())
-    }
-
-    #[test]
-    fn macos_install_shell_starts_from_root_without_nested_sudo() {
-        let shell = macos_install_shell(Path::new("/safe/service-tools/clash-verge-service-install"), 20);
-
-        assert_eq!(
-            shell,
-            "cd /; CLASH_VERGE_SERVICE_GID=20 '/safe/service-tools/clash-verge-service-install'"
-        );
-        assert!(!shell.contains("sudo"));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn development_service_core_refresh_atomically_replaces_bytes() -> anyhow::Result<()> {
-        let root = TestDirectory::new("refresh")?;
-        let home = root.path().join("home");
-        let source = root.path().join("verge-mihomo");
-        std::fs::write(&source, b"first core")?;
-        let selected = service_core_path_for(&source, Some(&home), true)?;
-        assert_eq!(
-            selected,
-            home.join("Applications/.clash-verge-rev-dev/service-core/verge-mihomo")
-        );
-
-        std::fs::write(&source, b"second core")?;
-        let refreshed = service_core_path_for(&source, Some(&home), true)?;
-
-        assert_eq!(refreshed, selected);
-        assert_eq!(std::fs::read(&refreshed)?, b"second core");
-        assert!(staging_temporary_entries(&home, "verge-mihomo")?.is_empty());
-        Ok(())
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn failed_development_refresh_preserves_good_core_and_cleans_temporary_entry() -> anyhow::Result<()> {
-        let root = TestDirectory::new("failed-refresh")?;
-        let home = root.path().join("home");
-        let source = root.path().join("verge-mihomo");
-        std::fs::write(&source, b"known good core")?;
-        let selected = service_core_path_for(&source, Some(&home), true)?;
-
-        std::fs::write(&source, b"replacement core")?;
-        let publish_attempted = Cell::new(false);
-        let result = service_core_path_for_with_publisher(
-            &source,
-            Some(&home),
-            true,
-            "service-core",
-            |temporary, final_path| {
-                publish_attempted.set(true);
-                assert_ne!(temporary, final_path, "publisher must receive the temporary path");
-                assert!(std::fs::symlink_metadata(temporary)?.file_type().is_file());
-                assert_eq!(std::fs::read(temporary)?, b"replacement core");
-                anyhow::bail!("injected post-creation publish failure")
-            },
-        );
-        let error = match result {
-            Ok(path) => anyhow::bail!("failed publication selected {}", path.display()),
-            Err(error) => error.to_string(),
-        };
-
-        assert!(publish_attempted.get());
-        assert!(error.contains("injected post-creation publish failure"));
-        assert_eq!(std::fs::read(&selected)?, b"known good core");
-        assert!(staging_temporary_entries(&home, "verge-mihomo")?.is_empty());
-        Ok(())
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn development_service_core_replaces_final_symlink_without_following_it() -> anyhow::Result<()> {
-        use std::os::unix::fs::symlink;
-
-        let root = TestDirectory::new("symlink")?;
-        let home = root.path().join("home");
-        let source = root.path().join("verge-mihomo");
-        std::fs::write(&source, b"selected core")?;
-        let final_path = home.join("Applications/.clash-verge-rev-dev/service-core/verge-mihomo");
-        std::fs::create_dir_all(final_path.parent().unwrap_or_else(|| Path::new(".")))?;
-        let symlink_target = root.path().join("must-not-change");
-        std::fs::write(&symlink_target, b"target bytes")?;
-        symlink(&symlink_target, &final_path)?;
-
-        let selected = service_core_path_for(&source, Some(&home), true)?;
-
-        assert_eq!(selected, final_path);
-        assert!(std::fs::symlink_metadata(&selected)?.file_type().is_file());
-        assert_eq!(std::fs::read(&selected)?, b"selected core");
-        assert_eq!(std::fs::read(&symlink_target)?, b"target bytes");
-        Ok(())
     }
 
     #[test]
@@ -1929,8 +1987,6 @@ mod tests {
 
     #[test]
     fn a_stale_monitor_cannot_displace_a_newer_session() {
-        // Sample classification now lives in `core::runstate::owner`; what stays here is the
-        // guard that stops a monitor from a previous Core from tearing down the current one.
         let generation = AtomicU64::new(8);
         let newer_proof = OwnerSessionProof {
             generation: 8,
@@ -1938,7 +1994,6 @@ mod tests {
         };
         let session = parking_lot::Mutex::new(Some(newer_proof.clone()));
 
-        // A monitor started at generation 7 decides it has been displaced and tries to recover.
         if claim_owner_recovery_generation(&generation, 7).is_some() {
             session.lock().take();
         }
@@ -1960,13 +2015,16 @@ mod tests {
     }
 
     #[test]
-    fn macos_recovery_never_resets_machine_wide_proxy() {
+    fn macos_recovery_resets_machine_wide_proxy_only_for_its_own_failed_core() {
         for reason in [
             OwnerRecoveryReason::Displaced,
             OwnerRecoveryReason::SameOwnerFailure,
             OwnerRecoveryReason::TransportFailure,
         ] {
-            assert!(!owner_recovery_policy(reason, true).reset_system_proxy);
+            assert_eq!(
+                owner_recovery_policy(reason, true).reset_system_proxy,
+                reason == OwnerRecoveryReason::SameOwnerFailure
+            );
             assert!(owner_recovery_policy(reason, false).reset_system_proxy);
         }
 
@@ -1992,6 +2050,55 @@ mod tests {
         assert_eq!(store.generation_count(), generation + 1);
     }
 
+    #[tokio::test]
+    async fn refused_core_start_can_continue_with_sidecar() -> anyhow::Result<()> {
+        use clash_verge_service_ipc::ServiceErrorCode;
+        for code in [
+            ServiceErrorCode::InvalidInstallLocation,
+            ServiceErrorCode::InvalidRuntimeAsset,
+            ServiceErrorCode::OwnerSwitchFailed,
+        ] {
+            let store = fake_store();
+            store.observe(ServiceHealth::Ready);
+            let error = super::record_service_start_refusal(
+                &store,
+                super::ServiceStartRefusal {
+                    code: code as u16,
+                    core_path: "/fixture/service-core/verge-mihomo".into(),
+                    message: "no administrator-approved copy is installed".into(),
+                },
+            );
+
+            assert!(error.downcast_ref::<super::ServiceStartRefusal>().is_some());
+            let state = store.settled().await;
+            assert_eq!(state.mode, crate::core::manager::RunningMode::NotRunning);
+            assert!(state.service_needs_attention());
+            assert!(!state.service_usable());
+            assert!(matches!(status_of(&store), ServiceStatus::Unavailable(_)));
+            store.allow_sidecar_for_session()?;
+            assert_eq!(status_of(&store), ServiceStatus::SidecarAllowed);
+            assert!(store.state().tun_should_be_disabled(true));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn proxy_clear_refusal_does_not_ask_for_service_repair() {
+        let store = fake_store();
+        store.observe(ServiceHealth::Ready);
+        let _ = super::record_service_start_refusal(
+            &store,
+            super::ServiceStartRefusal {
+                code: clash_verge_service_ipc::ServiceErrorCode::ProxyClearFailed as u16,
+                core_path: "/fixture/service-core/verge-mihomo".into(),
+                message: "SystemConfiguration operation failed: lock preferences (status 3002)".into(),
+            },
+        );
+
+        assert!(store.state().service_usable());
+        assert!(!store.state().service_needs_attention());
+    }
+
     #[test]
     fn cached_readiness_is_false_while_a_service_operation_is_running() {
         let store = fake_store();
@@ -1999,7 +2106,6 @@ mod tests {
         let _operation = store.begin_operation().expect("slot should be free");
 
         assert!(!store.state().service_usable());
-        // The confirmed observation survives — only usability is withheld.
         assert_eq!(status_of(&store), ServiceStatus::Ready);
     }
 
@@ -2068,7 +2174,7 @@ mod tests {
     #[test]
     fn legacy_socket_alone_is_not_install_evidence() {
         assert!(
-            !super::macos_service_install_markers()
+            !super::MACOS_SERVICE_INSTALL_MARKERS
                 .iter()
                 .any(|marker| marker == "/tmp/verge/clash-verge-service.sock")
         );
@@ -2120,7 +2226,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_failed_uninstall_asks_the_machine_rather_than_condemning_the_service() {
-        // A cancelled uninstall may leave the Service healthy; use the fresh probe result.
         let store = RunStateStore::new(
             FakeEnv::new()
                 .service_ready()
@@ -2140,7 +2245,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_failed_uninstall_still_reports_a_service_the_uninstaller_broke() {
-        // A failed uninstaller can still leave the Service registered but unreachable.
         let store = RunStateStore::new(
             FakeEnv::new()
                 .service_unreachable()
@@ -2173,7 +2277,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_cancelled_install_leaves_no_question_for_the_user() {
-        // A cancelled action must retire its request or the attention dialog reopens.
         let store = RunStateStore::new(FakeEnv::new().privileged_operations_fail("User canceled. (-128)"));
         store.observe(ServiceHealth::NotInstalled);
         super::record_status(&store, ServiceStatus::InstallRequired);
@@ -2192,7 +2295,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_failed_install_still_reports_a_service_that_really_is_broken() {
-        // A fresh probe must preserve a real fault left by a failed installer.
         let store = RunStateStore::new(
             FakeEnv::new()
                 .service_unreachable()
@@ -2209,7 +2311,6 @@ mod tests {
         assert!(store.state().service_needs_attention());
     }
 
-    /// Build a session where the user already accepted Sidecar for an unhealthy Service.
     fn store_settled_on_sidecar(env: FakeEnv) -> RunStateStore<FakeEnv> {
         let store = RunStateStore::new(env);
         store.observe(ServiceHealth::VersionMismatch);
@@ -2220,13 +2321,11 @@ mod tests {
 
     #[tokio::test]
     async fn a_cancelled_action_gives_back_the_sidecar_the_session_had_settled_on() {
-        // A failed action must restore the Sidecar decision displaced by its request.
         let store = store_settled_on_sidecar(
             FakeEnv::new()
                 .service_version_mismatch()
                 .privileged_operations_fail("User canceled. (-128)"),
         );
-        // Recording the request returns the allowance it displaced.
         let was_allowed = store.request_action(PendingAction::Install);
         assert!(was_allowed, "the request displaced the session's answer");
         assert!(!store.state().sidecar_allowed);
@@ -2243,13 +2342,11 @@ mod tests {
 
     #[tokio::test]
     async fn an_authorised_action_that_never_became_ready_also_gives_the_sidecar_back() {
-        // Roll back the full workflow, including readiness failures after the action succeeds.
         let store = store_settled_on_sidecar(FakeEnv::new().service_version_mismatch());
         let was_allowed = store.request_action(PendingAction::Install);
 
         let outcome = super::run_action_restoring_sidecar(&store, was_allowed, async {
             store.perform(PendingAction::Install).await?;
-            // Simulate `wait_for_service_ipc` recording health before it fails.
             store.observe(ServiceHealth::Unavailable("service never answered".to_owned()));
             bail!("service IPC did not become available")
         })
@@ -2296,7 +2393,6 @@ mod tests {
 
     #[test]
     fn a_service_that_came_back_ready_is_never_shadowed_by_a_restored_sidecar() {
-        // The atomic ready check prevents Sidecar from shadowing a ready Service.
         let store = RunStateStore::new(FakeEnv::new().service_ready());
         store.observe(ServiceHealth::Ready);
 

@@ -113,6 +113,8 @@
           "updateGeoData": "Обновить GeoData",
           "tunnels": {
             "title": "Управление туннелями",
+            "forwarding": "Port forwarding",
+            "description": "Forward a local TCP or UDP port to a specific host and port.",
             "localAddr": "Локальный адрес прослушивания",
             "localPort": "Локальный порт прослушивания",
             "targetAddr": "Целевой адрес",
@@ -290,6 +292,9 @@
       },
       "messages": {
         "portInUse": "Порт {{port}} уже используется",
+        "runningPort": "Сейчас используется порт {{port}}",
+        "duplicatePort": "Включённые слушатели должны использовать разные порты",
+        "invalidPort": "Введите порт от 1 до 65535",
         "saved": "Настройки портов сохранены",
         "saveFailed": "Не удалось сохранить настройки портов",
         "automaticFallback": "Порт {{oldPort}} занят, поэтому этот запуск использует {{newPort}}. Настройка не изменена, при следующем запуске {{oldPort}} будет опробован снова.",
@@ -302,6 +307,11 @@
       "variants": {
         "release": "Официальная версия",
         "alpha": "Альфа-версия"
+      },
+      "download": {
+        "title": "Загрузка ядра",
+        "message": "{{name}} не входит в состав приложения, перед использованием его необходимо загрузить.",
+        "confirm": "Загрузить"
       }
     },
     "liteMode": {
@@ -408,6 +418,7 @@
         "appLogMaxSize": "Максимальный размер журнала приложения",
         "appLogMaxCount": "Максимальное количество файлов журнала",
         "autoCloseConnections": "Автоматическое закрытие соединений",
+        "autoSwitchSelectorGroup": "Автопереключение группы select",
         "autoCheckUpdate": "Автоматическая проверка обновлений",
         "enableBuiltinEnhanced": "Включить встроенные улучшения",
         "proxyLayoutColumns": "Количество столбцов в макете прокси",
@@ -419,6 +430,7 @@
       },
       "tooltips": {
         "autoCloseConnections": "Закрывать установленные соединения при изменении выбора группы прокси или режима прокси",
+        "autoSwitchSelectorGroup": "В режиме правил при выборе узла в группе, через которую не идёт трафик правил, первая группа select, содержащая эту группу, также переключается на неё",
         "enableBuiltinEnhanced": "Обработка совместимости для файла конфигурации",
         "autoDelayDetection": "Периодически проверяет задержку текущего узла в фоновом режиме",
         "defaultLatencyTest": "Используется только для тестирования HTTP-запросов клиента и не влияет на файл конфигурации"
@@ -440,7 +452,6 @@
         "update": "Обновить"
       },
       "messages": {
-        "breakChangeError": "Это крупное обновление, которое не поддерживает обновление внутри приложения. Пожалуйста, удалите текущую версию и загрузите установочный файл вручную.",
         "available": "Доступна новая версия"
       },
       "alerts": {
@@ -482,6 +493,56 @@
         "editPac": "Редактировать PAC"
       }
     },
+    "tailscale": {
+      "title": "Tailscale",
+      "description": "Connect to a private network or use an exit node.",
+      "routing": {
+        "title": "How is traffic routed?",
+        "order": "Only traffic reaching Mihomo is affected. In Rule mode, your prepended rules take priority, then the first matching row below applies.",
+        "devices": "Tailscale device IPs\ne.g. 100.90.8.20",
+        "domains": "Configured MagicDNS names",
+        "networks": "Added IPs and subnets",
+        "other": "Other traffic",
+        "matched": "Matches an existing rule",
+        "original": "Existing rules\nDirect, proxy or block",
+        "lan": "Local network",
+        "exit": "Tailscale exit node",
+        "skip": "This skips subscription rules, including blocks.",
+        "offline": "If Tailscale is unavailable, traffic sent to it fails without switching to a regular proxy or direct connection.",
+        "disabled": "With Tailscale off, your existing rules apply. By default, enabling it sends only Tailscale device IPs through the private network."
+      },
+      "exitMode": "Exit node",
+      "exitOff": "Off",
+      "exitFallback": "Unmatched traffic only",
+      "exitAll": "All traffic",
+      "fallbackHint": "Use the exit node for the final MATCH rule. Earlier rules still apply.",
+      "allHint": "After your prepended rules and private routes, all captured traffic uses the exit node. This skips subscription rules, including blocking rules.",
+      "exitNode": "Exit node IP or auto:any",
+      "exitHint": "Enter an approved exit node’s Tailscale IP or use auto:any for automatic selection.",
+      "allowLan": "Bypass the exit node for local LAN access",
+      "exitFailed": "Could not select this exit node. Check its address and approval in your tailnet.",
+      "exitSelected": "Configured exit node {{node}}. A tailnet connection alone does not verify internet access.",
+      "enable": "Enable private network",
+      "hostname": "Device name",
+      "server": "Control server (optional)",
+      "keyHint": "Leave blank for browser sign-in. The same server and device name reuse the saved identity. Use a new name to register another device.",
+      "defaultRanges": "Route Tailscale device addresses",
+      "suffix": "MagicDNS suffix (optional)",
+      "dnsDisabled": "DNS Mihomo выключен. Если имя устройства не разрешается, включите DNS Mihomo или используйте IP-адрес устройства.",
+      "routes": "Additional device or subnet CIDRs",
+      "acceptRoutes": "Accept advertised subnet routes for the listed destinations",
+      "mode": "Private routing requires Rule mode. Global and Direct skip these rules.",
+      "tunHint": "Only traffic captured by Mihomo is routed. Enable TUN for apps and private addresses that bypass the system proxy. If this installs the service, save here again to sign in.",
+      "conflict": "These ranges overlap local interfaces. Check for another VPN or the Tailscale app before continuing.",
+      "override": "Use these routes",
+      "starting": "Configuration saved. Starting Tailscale…",
+      "login": "Sign in to join your private network.",
+      "openLogin": "Sign in with browser",
+      "connected": "Tailscale is connected.",
+      "approval": "Waiting for device approval by the network administrator.",
+      "authorized": "Signed in. Waiting for Tailscale to finish connecting.",
+      "unknown": "Connection unconfirmed. Check the core logs and test a device on your network."
+    },
     "tun": {
       "title": "Режим TUN",
       "fields": {
@@ -492,11 +553,13 @@
         "strictRoute": "Строгая маршрутизация",
         "autoDetectInterface": "Автоопределение интерфейса",
         "dnsHijack": "Перехват DNS",
+        "dnsMode": "Режим DNS",
         "mtu": "MTU",
         "autoRedirect": "Автоматическое перенаправление"
       },
       "tooltips": {
         "dnsHijack": "Используйте запятую для разделения нескольких DNS-серверов",
+        "dnsMode": "Auto сохраняет прежнее поведение; для hijack нужна Строгая маршрутизация в Windows или Автоматическое перенаправление в Linux",
         "autoRedirect": "Автоматически настраивает перенаправление TCP через nftables/iptables"
       },
       "messages": {
@@ -508,6 +571,7 @@
     "dns": {
       "dialog": {
         "title": "Переопределение настроек DNS",
+        "profileScope": "Состояние переключателя переопределения DNS сохраняется отдельно для каждого профиля и действует только для него.",
         "warning": "Если вы не знакомы с этими настройками, пожалуйста, не изменяйте их и оставьте переопределение DNS отключённым"
       },
       "protection": {
@@ -654,6 +718,7 @@
         "modeUpdateFailed": "Не удалось изменить режим прокси",
         "restartFailed": "Не удалось перезапустить ядро",
         "startFailed": "Не удалось запустить ядро",
+        "serviceCoreStopped": "Ядро, запущенное службой, неожиданно остановилось",
         "stopFailed": "Не удалось остановить ядро"
       },
       "clashService": {
@@ -661,7 +726,8 @@
         "uninstallFailed": "Не удалось удалить службу",
         "reinstallFailed": "Не удалось переустановить службу",
         "repairFailed": "Не удалось восстановить службу",
-        "sidecarFailed": "Не удалось продолжить в режиме Sidecar"
+        "sidecarFailed": "Не удалось продолжить в режиме Sidecar",
+        "coreAlreadyRunning": "Не удалось запустить ядро: процесс ядра уже работает. Закройте соответствующее приложение или завершите оставшийся процесс и повторите попытку. Если проблема сохраняется, перезагрузите компьютер."
       },
       "sysproxy": {
         "privilegeRequired": "Не удалось настроить системный прокси: macOS отклонил изменение из-за нехватки прав. Установите службу Clash Verge; администратор также может отключить требование пароля администратора для общесистемных настроек в дополнительных параметрах раздела «Системные настройки → Конфиденциальность и безопасность».",
@@ -679,10 +745,17 @@
         "alreadyLatestVersion": "Вы уже используете последнюю версию ядра",
         "changeSuccess": "Ядро успешно изменено",
         "changeFailed": "Не удалось сменить ядро",
+        "coreFallback": "Mihomo Alpha больше не входит в состав приложения, поэтому выполнено переключение на ядро Mihomo. Чтобы загрузить его, выберите его снова в настройках ядра Clash.",
         "geoDataUpdated": "Файлы GeoData обновлены"
       },
       "clashService": {
+        "appDataNotOwned": "Служба отказалась запускать ядро: на диске папка данных приложения принадлежит не вашей учётной записи (часто бывает, если домашняя папка находится на внешнем диске). Восстановление службы это не исправит. Выполните в терминале следующую команду и перезапустите приложение:",
         "installSuccess": "Служба успешно установлена",
+        "permissionFallback": "{{reason}} Выполнен переход в режим Sidecar; TUN требует прав администратора. Исправьте проблему по инструкции и переустановите службу либо запустите приложение от имени администратора без установки службы.",
+        "permissionWritableReason": "Обычные учётные записи могут изменять файлы ядра или родительскую папку, поэтому служба отказалась запускать ядро с повышенными правами.",
+        "permissionRejectedReason": "Служба не смогла подтвердить безопасность файлов и папок ядра для запуска с повышенными правами.",
+        "permissionRepairGuide": "Инструкция по исправлению",
+        "sidecarFallback": "Служба не смогла запустить ядро. Работа продолжена в режиме Sidecar; служба по-прежнему недоступна.",
         "uninstallSuccess": "Служба успешно удалена"
       },
       "updater": {
@@ -700,5 +773,12 @@
       "installing": "Установка службы...",
       "uninstalling": "Удаление службы..."
     }
+  },
+  "search": {
+    "placeholder": "Поиск настроек",
+    "clear": "Очистить поиск",
+    "back": "Вернуться к результатам",
+    "results": "Результаты поиска",
+    "empty": "Настройки не найдены"
   }
 }

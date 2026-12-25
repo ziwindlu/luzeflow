@@ -1,12 +1,12 @@
-/** Why a privileged service is needed. */
 export type ServiceRequestReason =
   | 'sysproxyRefused'
   | 'sysproxySidecarReady'
   | 'tunNeedsService'
+  | 'serviceLocationRefused'
+  | 'serviceNotAutoStarted'
 
 export interface ServiceRequest {
   readonly reason: ServiceRequestReason
-  /** Settings to apply after the core enters service mode. */
   readonly restore?: Partial<IVergeConfig>
 }
 

@@ -22,6 +22,8 @@ import {
   type ChainPlan,
 } from '@/components/proxy/proxy-chain-plans'
 import { useProfiles } from '@/hooks/use-profiles'
+import { setProxyChain } from '@/services/cmds'
+import { mutate } from '@/services/mutate'
 import { showNotice } from '@/services/notice-service'
 import { useQuery } from '@/services/query-client'
 
@@ -59,10 +61,11 @@ function SubscriptionChains({ uid }: { uid: string }) {
     () => (runtime ? chainCandidates(runtime, plan.mode, plan.group) : []),
     [runtime, plan.mode, plan.group],
   )
-  const items = useMemo(
-    () => plan.nodes.map((name) => ({ id: name, name })),
-    [plan.nodes],
-  )
+  const saved = runtime?.chains[plan.group]
+  const changed =
+    !saved ||
+    saved.nodes.length !== plan.nodes.length ||
+    saved.nodes.some((node, i) => node !== plan.nodes[i])
   const selected = plans.find(({ name }) => name === plan.name)
   const modified =
     selected &&
@@ -274,29 +277,66 @@ function SubscriptionChains({ uid }: { uid: string }) {
           />
         </Stack>
         <ProxyChain
-          proxyChain={items}
-          onUpdateChain={(nodes) =>
-            setDraft({ ...plan, nodes: nodes.map(({ name }) => name) })
+          nodes={plan.nodes}
+          candidates={new Map(candidates.map((node) => [node.name, node]))}
+          onUpdateChain={(nodes) => setDraft({ ...plan, nodes })}
+          pending={busy}
+          saved={Boolean(saved)}
+          changed={changed}
+          unavailable={
+            !runtime ||
+            plan.mode !== runtime.mode ||
+            !plan.group ||
+            missing.length > 0
           }
-          mode={plan.mode}
-          selectedGroup={plan.group}
-          busy={busy}
-          setBusy={setBusy}
-          runtime={runtime ?? null}
-          refreshStatus={status.refetch}
-          beforeChange={async (action) => {
-            const live = await readChainRuntime(uid)
-            if (action === 'clear') return
-            const available = new Set(
-              chainCandidates(live, plan.mode, plan.group).map(
-                ({ name }) => name,
-              ),
-            )
-            if (
-              live.mode !== plan.mode ||
-              plan.nodes.some((name) => !available.has(name))
-            )
-              throw new Error('代理模式或可用节点已变更，请重新核对方案')
+          activeNodes={
+            saved &&
+            runtime &&
+            planIsActive({ ...plan, nodes: saved.nodes }, runtime)
+              ? saved.nodes
+              : undefined
+          }
+          onExitChainMode={() => setDraft(null)}
+          onApply={async (action) => {
+            if (busy) return
+            if (action === 'delete' && !saved) {
+              setDraft({ ...plan, nodes: [] })
+              return
+            }
+            setBusy(true)
+            try {
+              await mutate(
+                async () => {
+                  const live = await readChainRuntime(uid)
+                  const available = new Set(
+                    chainCandidates(live, plan.mode, plan.group).map(
+                      (node) => node.name,
+                    ),
+                  )
+                  if (
+                    live.mode !== plan.mode ||
+                    (typeof action === 'object' &&
+                      action.connect.some((name) => !available.has(name)))
+                  )
+                    throw new Error('代理模式或可用节点已变更，请重新核对方案')
+                  return setProxyChain(uid, [plan.group], action)
+                },
+                {
+                  id: 'select-proxy-node:' + plan.group,
+                  errorNotice: false,
+                  onFulfilled: () => {
+                    if (typeof action === 'object')
+                      setDraft({ ...plan, nodes: action.connect })
+                    if (action === 'delete') setDraft({ ...plan, nodes: [] })
+                  },
+                },
+              )
+              await status.refetch()
+            } catch (error) {
+              showNotice.error(error)
+            } finally {
+              setBusy(false)
+            }
           }}
         />
       </Box>
@@ -317,7 +357,7 @@ export default function LuzeflowChainsPage() {
         )
       }
     >
-      {current ? (
+      {current?.uid ? (
         <SubscriptionChains key={current.uid} uid={current.uid} />
       ) : error ? (
         <Alert

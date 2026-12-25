@@ -8,14 +8,14 @@ use std::{
 };
 use tauri::Manager as _;
 
-#[cfg(not(feature = "verge-dev"))]
+#[cfg(not(debug_assertions))]
 pub static APP_ID: &str = "dev.luzeflow.desktop";
-#[cfg(not(feature = "verge-dev"))]
+#[cfg(not(debug_assertions))]
 pub static BACKUP_DIR: &str = "luzeflow-backup";
 
-#[cfg(feature = "verge-dev")]
+#[cfg(debug_assertions)]
 pub static APP_ID: &str = "dev.luzeflow.desktop.dev";
-#[cfg(feature = "verge-dev")]
+#[cfg(debug_assertions)]
 pub static BACKUP_DIR: &str = "luzeflow-backup-dev";
 
 pub static CLASH_CONFIG: &str = "config.yaml";
@@ -72,6 +72,37 @@ pub fn find_target_icons(target: &str) -> Result<Option<String>> {
         });
 
     icon_path.map(|path| path_to_str(&path).map(|s| s.into())).transpose()
+}
+
+/// Downloaded cores sit beside the app home, which is the core's own home dir and writable by subscriptions.
+pub fn clash_core_path(core: &str) -> Result<PathBuf> {
+    anyhow::ensure!(
+        crate::config::IVerge::VALID_CLASH_CORES.contains(&core),
+        "invalid clash core: {core}"
+    );
+    let name = format!("{core}{}", std::env::consts::EXE_SUFFIX);
+    if core == crate::config::IVerge::BUNDLED_CLASH_CORE {
+        Ok(tauri::utils::platform::external_bin_dir()?.join(name))
+    } else {
+        ::dirs::data_dir()
+            .map(|root| root.join(format!("{APP_ID}-cores")).join(name))
+            .ok_or_else(|| anyhow::anyhow!("Failed to get the core directory"))
+    }
+}
+
+/// Earlier versions bundled every core beside the app, and an in-place Windows upgrade leaves it there.
+pub fn adopt_legacy_core(core: &str) -> Result<()> {
+    let target = clash_core_path(core)?;
+    let legacy = std::env::current_exe()?.with_file_name(format!("{core}{}", std::env::consts::EXE_SUFFIX));
+    anyhow::ensure!(legacy.is_file(), "no bundled copy of {core}");
+    if let Some(directory) = target.parent() {
+        fs::create_dir_all(directory)?;
+    }
+    // Renamed into place so an interrupted copy never counts as an installed core.
+    let staged = target.with_extension("tmp");
+    fs::copy(legacy, &staged)?;
+    fs::rename(staged, target)?;
+    Ok(())
 }
 
 pub fn app_logs_dir() -> Result<PathBuf> {
@@ -219,9 +250,9 @@ fn sidecar_ipc_path_for(
 
     let root = std::ffi::CStr::from_bytes_until_nul(&buffer)
         .map_err(|_| anyhow::anyhow!("macOS per-user temporary directory is not NUL-terminated"))?;
-    #[cfg(feature = "verge-dev")]
+    #[cfg(debug_assertions)]
     let filename = "luzeflow-dev.sock";
-    #[cfg(not(feature = "verge-dev"))]
+    #[cfg(not(debug_assertions))]
     let filename = "luzeflow.sock";
     let path = PathBuf::from(OsStr::from_bytes(root.to_bytes())).join(filename);
 
@@ -238,7 +269,7 @@ fn sidecar_ipc_path_for(
 
 #[cfg(windows)]
 fn sidecar_ipc_path_for(_app_root: &std::path::Path, identity: &clash_verge_service_ipc::OwnerIdentity) -> PathBuf {
-    PathBuf::from(sidecar_pipe_name(identity, cfg!(feature = "verge-dev")))
+    PathBuf::from(sidecar_pipe_name(identity, cfg!(debug_assertions)))
 }
 
 #[cfg(any(windows, test))]
@@ -284,9 +315,9 @@ mod ipc_tests {
 
         assert!(!path.starts_with(app_root));
         assert!(path.as_os_str().as_bytes().len() < 104);
-        #[cfg(feature = "verge-dev")]
+        #[cfg(debug_assertions)]
         assert_eq!(path.file_name(), Some(OsStr::new("luzeflow-dev.sock")));
-        #[cfg(not(feature = "verge-dev"))]
+        #[cfg(not(debug_assertions))]
         assert_eq!(path.file_name(), Some(OsStr::new("luzeflow.sock")));
         assert_eq!(path, sidecar_ipc_path_for(Path::new("/different/root"), &identity)?);
         assert!(path.parent().is_some_and(Path::is_dir));
@@ -311,7 +342,7 @@ mod ipc_tests {
             path,
             Path::new(&format!(
                 r"\\.\pipe\luzeflow-sidecar-{}-{}",
-                if cfg!(feature = "verge-dev") { "dev" } else { "release" },
+                if cfg!(debug_assertions) { "dev" } else { "release" },
                 clash_verge_service_ipc::owner_key(&identity)
             ))
         );

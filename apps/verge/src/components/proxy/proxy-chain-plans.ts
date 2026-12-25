@@ -1,19 +1,13 @@
-import { load } from 'js-yaml'
 import { getBaseConfig } from 'tauri-plugin-mihomo-api'
 
+import { getProfiles, getProxyView, getRuntimeConfig } from '@/services/cmds'
 import {
-  getProfiles,
-  getProxyView,
-  getRuntimeConfig,
-  getRuntimeProxyChainConfig,
-} from '@/services/cmds'
-import {
-  selectGlobalChainNodes,
-  selectRuleChainMembers,
+  selectChainMembers,
+  findCurrentGroupMember,
+  hasDialerChain,
+  isChainActive,
   type ProxyViewV1,
 } from '@/types/proxy-view'
-
-import { matchesRuntimeChain } from './proxy-chain-model'
 
 export interface ChainPlan {
   name: string
@@ -26,6 +20,7 @@ export interface ChainRuntime {
   mode: string
   view: ProxyViewV1
   proxies: unknown
+  chains: NonNullable<IProfileItem['proxy_chains']>
   active?: ChainPlan
 }
 
@@ -73,11 +68,21 @@ export function planIsActive(plan: ChainPlan, runtime: ChainRuntime) {
     plan.mode === 'global'
       ? runtime.view.global
       : runtime.view.groups.find(({ name }) => name === plan.group)
+  const chain = runtime.chains[plan.group]
+  if (
+    !group ||
+    !chain ||
+    group.name !== plan.group ||
+    runtime.mode !== plan.mode ||
+    !isChainActive(group, chain) ||
+    chain.nodes.length !== plan.nodes.length ||
+    !chain.nodes.every((node, i) => node === plan.nodes[i])
+  )
+    return false
+  const selected = findCurrentGroupMember(runtime.view, group)?.member
   return (
-    runtime.mode === plan.mode &&
-    group?.name === plan.group &&
-    group.now === plan.nodes.at(-1) &&
-    matchesRuntimeChain(plan.nodes, runtime.proxies)
+    selected?.kind === 'node' &&
+    hasDialerChain(runtime.view, selected.node, plan.nodes)
   )
 }
 
@@ -86,21 +91,11 @@ export function chainCandidates(
   mode: ChainPlan['mode'],
   group: string,
 ) {
-  if (mode === 'global')
-    return selectGlobalChainNodes(runtime.view, runtime.proxies)
-  const names = new Set(
-    Array.isArray(runtime.proxies)
-      ? runtime.proxies.map((proxy) => proxy?.name)
-      : [],
-  )
-  const nodes = selectRuleChainMembers(runtime.view, group).flatMap(
-    ({ member }) =>
-      member.kind === 'node' &&
-      member.node.source.kind === 'core' &&
-      names.has(member.node.name)
-        ? [member.node]
-        : [],
-  )
+  const nodes = selectChainMembers(
+    runtime.view,
+    mode === 'global' ? 'GLOBAL' : group,
+    runtime.proxies,
+  ).flatMap(({ member }) => (member.kind === 'node' ? [member.node] : []))
   return [...new Map(nodes.map((node) => [node.recordId, node])).values()]
 }
 
@@ -116,31 +111,23 @@ export async function readChainRuntime(uid: string): Promise<ChainRuntime> {
   const runtime: ChainRuntime = {
     mode: base.mode.toLowerCase(),
     view,
+    chains:
+      profiles.items?.find((item) => item.uid === uid)?.proxy_chains ?? {},
     proxies: (config as { proxies?: unknown }).proxies,
   }
-  const exit = localStorage.getItem('proxy-chain-exit-node')
-  const group = localStorage.getItem('proxy-chain-group')
-  const selected =
-    runtime.mode === 'global'
-      ? view.global
-      : view.groups.find((entry) => entry.name === group)
-  if (
-    group &&
-    exit &&
-    selected?.name === group &&
-    selected.now === exit &&
-    (runtime.mode === 'rule' || runtime.mode === 'global')
-  ) {
-    const data = load(await getRuntimeProxyChainConfig(exit)) as {
-      proxies: { name: string }[]
+  if (runtime.mode === 'global' || runtime.mode === 'rule') {
+    for (const [group, chain] of Object.entries(runtime.chains)) {
+      const plan = {
+        name: '',
+        mode: runtime.mode,
+        group,
+        nodes: chain.nodes,
+      } satisfies ChainPlan
+      if (planIsActive(plan, runtime)) {
+        runtime.active = plan
+        break
+      }
     }
-    const plan = {
-      name: '',
-      mode: runtime.mode,
-      group,
-      nodes: data.proxies.map((p) => p.name),
-    } satisfies ChainPlan
-    if (planIsActive(plan, runtime)) runtime.active = plan
   }
   return runtime
 }

@@ -47,7 +47,7 @@ export default function LuzeflowRulesPage() {
         </Alert>
       ) : !profiles && isLoading ? (
         <BaseLoading />
-      ) : !current ? (
+      ) : !current?.uid ? (
         <Alert severity="info">请先启用一个订阅，再编辑它的自定义规则。</Alert>
       ) : !rulesUid ? (
         <Alert severity="warning">当前订阅没有关联的规则文件。</Alert>

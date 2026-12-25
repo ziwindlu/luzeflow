@@ -16,80 +16,52 @@ import {
 } from '@mui/icons-material'
 import {
   Alert,
+  Autocomplete,
   Box,
   Button,
   Chip,
   IconButton,
   Paper,
+  TextField,
   Typography,
   keyframes,
   useTheme,
 } from '@mui/material'
-import * as yaml from 'js-yaml'
-import {
-  type Ref,
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-} from 'react'
+import { type Ref, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import {
-  closeAllConnections,
-  selectNodeForGroup,
-} from 'tauri-plugin-mihomo-api'
 
 import { TooltipIcon } from '@/components/base'
-import { useRuntimeConfig } from '@/hooks/use-clash'
-import { useAppRefreshers, useProxiesData } from '@/providers/app-data-context'
-import { recordSelectedNode } from '@/services/cmds'
-import { showNotice } from '@/services/notice-service'
-
-import {
-  applyProxyChain,
-  clearProxyChain,
-  matchesRuntimeChain,
-  rebindProxyChainItems,
-  type ProxyChainItem,
-} from './proxy-chain-model'
-import { chainCandidates, type ChainRuntime } from './proxy-chain-plans'
+import type { ChainAction } from '@/services/bindings'
+import type { ProxyNodeView } from '@/types/proxy-view'
 
 const chainPointerSensor = PointerSensor.configure({
   activationConstraints: () => undefined,
 })
 
-type RuntimeConfigWithProxySequence = IConfigData & { proxies?: unknown }
-
-interface ParsedChainConfig {
-  proxies?: Array<{
-    name: string
-    type: string
-    [key: string]: any
-  }>
-}
+const CHAIN_SENSORS = [chainPointerSensor, KeyboardSensor]
 
 interface ProxyChainProps {
-  proxyChain: ProxyChainItem[]
-  onUpdateChain: (chain: ProxyChainItem[]) => void
-  chainConfigData?: string | null
-  onMarkUnsavedChanges?: () => void
-  mode?: string
-  selectedGroup?: string | null
-  busy: boolean
-  setBusy: (value: boolean) => void
-  runtime?: ChainRuntime | null
-  refreshStatus?: () => Promise<unknown>
-  beforeChange?: (action: 'apply' | 'clear') => Promise<void>
+  nodes: string[]
+  candidates: Map<string, ProxyNodeView>
+  onUpdateChain: (nodes: string[]) => void
+  onApply: (action: ChainAction) => void
+  pending: boolean
+  saved: boolean
+  activeNodes?: string[]
+  changed: boolean
+  unavailable: boolean
+  onExitChainMode: () => void
 }
 
 interface ProxyChainItemProps {
-  id: string
-  proxy: ProxyChainItem
+  name: string
+  node?: ProxyNodeView
   index: number
   isFirst: boolean
   isLast: boolean
-  onRemove: (id: string) => void
+  options: string[]
+  onReplace: (name: string) => void
+  onRemove: () => void
 }
 
 const arrowFadeIn = keyframes`
@@ -103,34 +75,17 @@ const arrowFadeIn = keyframes`
   }
 `
 
-const toChainItems = (
-  parsedConfig: ParsedChainConfig | null | undefined,
-): ProxyChainItem[] => {
-  const timestamp = Date.now()
-
-  return (
-    parsedConfig?.proxies?.map((proxy, index) => ({
-      id: `${proxy.name}_${timestamp}_${index}`,
-      name: proxy.name,
-      type: proxy.type,
-      delay: undefined,
-    })) || []
-  )
-}
-
-interface ChainCardProps {
-  proxy: ProxyChainItem
-  index: number
-  isFirst: boolean
-  isLast: boolean
+interface ChainCardProps extends ProxyChainItemProps {
   isDragging?: boolean
   isDropping?: boolean
   handleRef?: Ref<HTMLElement> | null
-  onRemove?: (id: string) => void
 }
 
 const ChainCard = ({
-  proxy,
+  name,
+  node,
+  options,
+  onReplace,
   index,
   isFirst,
   isLast,
@@ -142,6 +97,8 @@ const ChainCard = ({
   const theme = useTheme()
   const { t } = useTranslation()
 
+  const [query, setQuery] = useState<string | null>(null)
+  const delay = node?.history.at(-1)?.delay
   const roleLabel = isFirst
     ? t('proxies.page.chain.entryNode')
     : isLast
@@ -166,7 +123,6 @@ const ChainCard = ({
         border: roleColor
           ? `1.5px solid ${roleColor}`
           : `1px solid ${theme.palette.divider}`,
-        opacity: proxy.recordId === undefined ? 0.55 : undefined,
         transition: 'box-shadow 0.2s, background-color 0.2s',
         boxShadow: isDropping
           ? `0 0 0 2px ${theme.palette.primary.main}66`
@@ -206,38 +162,44 @@ const ChainCard = ({
         />
       )}
 
-      <Typography
-        variant="body2"
-        sx={{
-          flex: 1,
-          fontWeight: 500,
-          overflow: 'hidden',
-          textOverflow: 'ellipsis',
-          whiteSpace: 'nowrap',
-        }}
-      >
-        {proxy.name}
-      </Typography>
-
-      {proxy.type && (
-        <Chip
-          label={proxy.type}
+      <Box sx={{ flex: 1, minWidth: 0, mr: 1 }}>
+        <Autocomplete
           size="small"
-          variant="outlined"
-          sx={{ mr: 1 }}
-        />
-      )}
-
-      {proxy.delay !== undefined && (
-        <Chip
-          label={
-            proxy.delay > 0 ? `${proxy.delay}ms` : t('shared.labels.timeout')
+          disableClearable
+          value={name}
+          inputValue={query ?? name}
+          onInputChange={(_, value, reason) =>
+            setQuery(reason === 'input' ? value : null)
           }
+          onClose={() => setQuery(null)}
+          options={options}
+          onChange={(_, value) => onReplace(value)}
+          sx={{ '& input': { fontSize: 14, fontWeight: 500 } }}
+          renderInput={(params) => (
+            <TextField
+              {...params}
+              variant="standard"
+              error={!node}
+              title={name}
+            />
+          )}
+        />
+
+        {node && (
+          <Typography variant="caption" color="text.secondary">
+            {node.type}
+          </Typography>
+        )}
+      </Box>
+
+      {delay !== undefined && (
+        <Chip
+          label={delay > 0 ? `${delay}ms` : t('shared.labels.timeout')}
           size="small"
           color={
-            proxy.delay > 0 && proxy.delay < 200
+            delay > 0 && delay < 200
               ? 'success'
-              : proxy.delay > 0 && proxy.delay < 800
+              : delay > 0 && delay < 800
                 ? 'warning'
                 : 'error'
           }
@@ -245,37 +207,30 @@ const ChainCard = ({
         />
       )}
 
-      {onRemove && (
-        <IconButton
-          size="small"
-          onClick={() => onRemove(proxy.id)}
-          sx={{
-            color: theme.palette.error.main,
-            '&:hover': {
-              backgroundColor: theme.palette.error.light + '20',
-            },
-          }}
-        >
-          <DeleteIcon fontSize="small" />
-        </IconButton>
-      )}
+      <IconButton
+        size="small"
+        onClick={onRemove}
+        aria-label={t('shared.actions.delete')}
+        sx={{
+          color: theme.palette.error.main,
+          '&:hover': {
+            backgroundColor: theme.palette.error.light + '20',
+          },
+        }}
+      >
+        <DeleteIcon fontSize="small" />
+      </IconButton>
     </Box>
   )
 }
 
-const SortableProxyChainItem = ({
-  id,
-  proxy,
-  index,
-  isFirst,
-  isLast,
-  onRemove,
-}: ProxyChainItemProps) => {
+const SortableProxyChainItem = (props: ProxyChainItemProps) => {
+  const { name, index, isLast } = props
   const theme = useTheme()
   const [element, setElement] = useState<Element | null>(null)
   const handleRef = useRef<HTMLElement | null>(null)
   const { isDragging, isDropping } = useSortable({
-    id,
+    id: name,
     index,
     element,
     handle: handleRef,
@@ -299,14 +254,10 @@ const SortableProxyChainItem = ({
       }}
     >
       <ChainCard
-        proxy={proxy}
-        index={index}
-        isFirst={isFirst}
-        isLast={isLast}
+        {...props}
         isDragging={isDragging}
         isDropping={isDropping}
         handleRef={handleRef}
-        onRemove={onRemove}
       />
       {!isLast && (
         <Box
@@ -331,188 +282,40 @@ const SortableProxyChainItem = ({
 }
 
 export const ProxyChain = ({
-  proxyChain,
+  nodes,
+  candidates,
   onUpdateChain,
-  chainConfigData,
-  onMarkUnsavedChanges,
-  mode,
-  selectedGroup,
-  busy,
-  setBusy,
-  runtime,
-  refreshStatus,
-  beforeChange,
+  onApply,
+  pending,
+  activeNodes,
+  changed,
+  saved,
+  unavailable,
+  onExitChainMode,
 }: ProxyChainProps) => {
   const theme = useTheme()
   const { t } = useTranslation()
+  const connected = !!activeNodes
   const chainWarning = t('proxies.page.chain.warning')
-  const { proxyView: sharedView } = useProxiesData()
-  const proxyView = runtime === undefined ? sharedView : runtime?.view
-  const { refreshProxy } = useAppRefreshers()
-  const { data: runtimeConfig, refetch: refreshRuntime } = useRuntimeConfig(
-    runtime === undefined,
+  const replacements = Array.from(candidates.keys()).filter(
+    (name) => !nodes.includes(name),
   )
-  const runtimeProxies =
-    runtime?.proxies ??
-    (runtimeConfig as RuntimeConfigWithProxySequence | null)?.proxies
-  const markUnsavedChanges = useCallback(() => {
-    onMarkUnsavedChanges?.()
-  }, [onMarkUnsavedChanges])
-
-  const candidates = useMemo(() => {
-    if (!proxyView || (mode !== 'rule' && mode !== 'global')) return []
-    return chainCandidates(
-      { view: proxyView, proxies: runtimeProxies },
-      mode,
-      selectedGroup ?? '',
-    )
-  }, [mode, proxyView, runtimeProxies, selectedGroup])
-
-  const currentProxyChain = useMemo(
-    () =>
-      proxyView
-        ? rebindProxyChainItems(proxyChain, candidates, proxyView)
-        : proxyChain.map((item) => ({
-            ...item,
-            recordId: undefined,
-            delay: undefined,
-          })),
-    [candidates, proxyChain, proxyView],
-  )
-
-  const group =
-    mode === 'global'
-      ? proxyView?.global
-      : proxyView?.groups.find(({ name }) => name === selectedGroup)
-  const exit = currentProxyChain.at(-1)?.name
-  const savedExit = localStorage.getItem('proxy-chain-exit-node')
-  const modeMatches = runtime === undefined || runtime?.mode === mode
-  const isConnected = Boolean(
-    modeMatches &&
-      group &&
-      group.now === exit &&
-      (runtime ||
-        (savedExit === exit &&
-          localStorage.getItem('proxy-chain-group') === group.name)) &&
-      matchesRuntimeChain(
-        currentProxyChain.map(({ name }) => name),
-        runtimeProxies,
-      ),
-  )
-
-  // 监听链的变化，但排除从配置加载的情况
-  const chainLengthRef = useRef(currentProxyChain.length)
-  useEffect(() => {
-    // 只有当链长度发生变化且不是初始加载时，才标记为未保存
-    if (
-      chainLengthRef.current !== currentProxyChain.length &&
-      chainLengthRef.current !== 0
-    ) {
-      markUnsavedChanges()
-    }
-    chainLengthRef.current = currentProxyChain.length
-  }, [currentProxyChain.length, markUnsavedChanges])
-
-  const handleDragEnd = useCallback(
-    (event: DragEndEvent) => {
-      const { operation, canceled } = event
-      const { source } = operation
-      // A drop between cards can have no collision target after optimistic sorting.
-      if (busy || canceled || !isSortable(source)) return
-
-      const { index: newIndex, initialIndex: oldIndex } = source.sortable
-      if (
-        oldIndex < 0 ||
-        newIndex < 0 ||
-        oldIndex >= currentProxyChain.length ||
-        newIndex >= currentProxyChain.length ||
-        oldIndex === newIndex
-      ) {
-        return
-      }
-
-      onUpdateChain(arrayMove(currentProxyChain, oldIndex, newIndex))
-      markUnsavedChanges()
-    },
-    [busy, currentProxyChain, onUpdateChain, markUnsavedChanges],
-  )
-
-  const handleRemoveProxy = useCallback(
-    (id: string) => {
-      if (busy) return
-      const newChain = currentProxyChain.filter((item) => item.id !== id)
-      onUpdateChain(newChain)
-      markUnsavedChanges()
-    },
-    [busy, currentProxyChain, onUpdateChain, markUnsavedChanges],
-  )
-
-  const handleClear = async (disconnect: boolean) => {
-    if (busy) return
-    setBusy(true)
-    try {
-      await beforeChange?.('clear')
-      await clearProxyChain()
-      onUpdateChain([])
-      if (disconnect && group) {
-        const fallback = group.members.some(({ name }) => name === 'DIRECT')
-          ? 'DIRECT'
-          : currentProxyChain[0]?.name
-        if (fallback) {
-          await selectNodeForGroup(group.name, fallback)
-          await recordSelectedNode(group.name, fallback)
-        }
-        await closeAllConnections()
-      }
-    } catch (error) {
-      showNotice.error(error)
-    } finally {
-      await Promise.all([
-        refreshStatus ? refreshStatus() : refreshRuntime(),
-        refreshProxy(),
-      ]).catch(showNotice.error)
-      setBusy(false)
+  const handleDragEnd = ({ operation, canceled }: DragEndEvent) => {
+    const { source, target } = operation
+    if (canceled || !target || !isSortable(source)) return
+    const { index, initialIndex } = source.sortable
+    if (index !== initialIndex)
+      onUpdateChain(arrayMove(nodes, initialIndex, index))
+  }
+  const replace = (index: number, name: string) => {
+    if (nodes[index] === name) return
+    const next = nodes.map((item, i) => (i === index ? name : item))
+    if (connected && !changed && next.every((node) => candidates.has(node))) {
+      onApply({ connect: next })
+    } else {
+      onUpdateChain(next)
     }
   }
-
-  const handleConnect = async () => {
-    if (isConnected) return handleClear(true)
-    if (busy || !modeMatches || !group || !exit) return
-    setBusy(true)
-    try {
-      await beforeChange?.('apply')
-      await applyProxyChain(
-        group.name,
-        currentProxyChain.map(({ name }) => name),
-      )
-      await recordSelectedNode(group.name, exit)
-    } catch (error) {
-      showNotice.error(error)
-    } finally {
-      await Promise.all([
-        refreshStatus ? refreshStatus() : refreshRuntime(),
-        refreshProxy(),
-      ]).catch(showNotice.error)
-      setBusy(false)
-    }
-  }
-
-  // 处理链式代理配置数据
-  useEffect(() => {
-    if (chainConfigData) {
-      try {
-        // JSON is valid YAML, so one parser covers both persisted formats.
-        const parsedConfig = yaml.load(chainConfigData) as ParsedChainConfig
-        const chainItems = toChainItems(parsedConfig)
-
-        if (chainItems.length > 0) {
-          onUpdateChain(chainItems)
-        }
-      } catch (error) {
-        console.error('Failed to process chain config data:', error)
-      }
-    }
-  }, [chainConfigData, onUpdateChain])
 
   return (
     <Paper
@@ -542,101 +345,117 @@ export const ProxyChain = ({
           />
         </Box>
         <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-          {(currentProxyChain.length > 0 ||
-            (runtime === undefined ? savedExit : runtime?.active)) && (
+          {(saved || nodes.length > 0) && (
             <IconButton
               size="small"
-              disabled={busy || runtime === null}
-              onClick={() => handleClear(false)}
+              disabled={pending}
+              onClick={() => onApply('delete')}
               sx={{
                 color: theme.palette.error.main,
                 '&:hover': {
                   backgroundColor: theme.palette.error.light + '20',
                 },
               }}
-              title={
-                runtime === undefined
-                  ? t('proxies.page.actions.clearChainConfig')
-                  : '清除运行时代理链和当前草稿'
-              }
+              title={t('proxies.page.actions.clearChainConfig')}
             >
               <DeleteIcon fontSize="small" />
             </IconButton>
           )}
+          {connected && changed && (
+            <Button
+              size="small"
+              disabled={pending || nodes.length < 2 || unavailable}
+              onClick={() => onApply({ connect: nodes })}
+            >
+              {t('shared.actions.save')}
+            </Button>
+          )}
           <Button
             size="small"
             variant="contained"
-            startIcon={isConnected ? <LinkOff /> : <Link />}
-            onClick={handleConnect}
-            disabled={
-              busy ||
-              !modeMatches ||
-              (!isConnected &&
-                (currentProxyChain.length < 2 ||
-                  currentProxyChain.some(
-                    ({ recordId }) => recordId === undefined,
-                  ) ||
-                  !group))
+            startIcon={connected ? <LinkOff /> : <Link />}
+            onClick={() =>
+              onApply(connected ? 'disconnect' : { connect: nodes })
             }
-            color={isConnected ? 'error' : 'success'}
+            disabled={
+              pending || (!connected && (nodes.length < 2 || unavailable))
+            }
+            color={connected ? 'error' : 'success'}
             sx={{
               minWidth: 90,
             }}
             title={
-              !isConnected && currentProxyChain.length < 2
+              !connected && nodes.length < 2
                 ? t('proxies.page.chain.minimumNodes')
                 : undefined
             }
           >
-            {busy
+            {pending
               ? t('proxies.page.actions.connecting')
-              : isConnected
+              : connected
                 ? t('proxies.page.actions.disconnect')
                 : t('proxies.page.actions.connect')}
           </Button>
         </Box>
       </Box>
 
+      {connected && changed && (
+        <Typography
+          variant="body2"
+          noWrap
+          title={activeNodes.join(' → ')}
+          sx={{ mb: 1 }}
+        >
+          {t('shared.statuses.enabled')} · {activeNodes.join(' → ')}
+        </Typography>
+      )}
       <Alert
-        severity={currentProxyChain.length === 1 ? 'warning' : 'info'}
+        severity={
+          unavailable ? 'error' : nodes.length === 1 ? 'warning' : 'info'
+        }
         sx={{ mb: 2 }}
       >
-        {currentProxyChain.length === 1
-          ? t('proxies.page.chain.minimumNodesHint')
-          : t('proxies.page.chain.instruction')}
+        {unavailable
+          ? t('proxies.page.chain.unavailable')
+          : nodes.length === 1
+            ? t('proxies.page.chain.minimumNodesHint')
+            : t('proxies.page.chain.instruction')}
       </Alert>
 
-      <Box sx={{ flex: 1, overflow: 'auto' }}>
-        {currentProxyChain.length === 0 ? (
+      <Box inert={pending} sx={{ flex: 1, overflow: 'auto' }}>
+        {nodes.length === 0 ? (
           <Box
             sx={{
               display: 'flex',
+              flexDirection: 'column',
               alignItems: 'center',
               justifyContent: 'center',
+              gap: 2,
               height: '100%',
               color: theme.palette.text.secondary,
             }}
           >
             <Typography>{t('proxies.page.chain.empty')}</Typography>
+            <Button size="small" variant="outlined" onClick={onExitChainMode}>
+              {t('shared.actions.close')}
+            </Button>
           </Box>
         ) : (
-          <DragDropProvider
-            sensors={[chainPointerSensor, KeyboardSensor]}
-            onDragEnd={handleDragEnd}
-          >
+          <DragDropProvider sensors={CHAIN_SENSORS} onDragEnd={handleDragEnd}>
             <Box sx={{ borderRadius: 1, minHeight: 60, p: 1 }}>
-              {currentProxyChain.map((proxy, index) => (
+              {nodes.map((name, index) => (
                 <SortableProxyChainItem
-                  key={proxy.id}
-                  id={proxy.id}
-                  proxy={proxy}
+                  key={name}
+                  name={name}
+                  node={candidates.get(name)}
                   index={index}
                   isFirst={index === 0}
-                  isLast={
-                    index === currentProxyChain.length - 1 &&
-                    currentProxyChain.length > 1
+                  isLast={index === nodes.length - 1 && nodes.length > 1}
+                  options={[name, ...replacements]}
+                  onReplace={(value) => replace(index, value)}
+                  onRemove={() =>
+                    onUpdateChain(nodes.filter((item) => item !== name))
                   }
-                  onRemove={handleRemoveProxy}
                 />
               ))}
             </Box>

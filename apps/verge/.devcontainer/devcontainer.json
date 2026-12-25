@@ -1,14 +1,14 @@
 {
   "name": "Clash Verge Rev Development Environment",
-  "image": "mcr.microsoft.com/devcontainers/base:ubuntu-24.04",
+  "image": "mcr.microsoft.com/devcontainers/base:ubuntu26.04",
 
   "features": {
     "ghcr.io/devcontainers/features/node:2": {
-      "version": "24.21.0",
-      "pnpmVersion": "12.3.3"
+      "version": "26.15.1",
+      "pnpmVersion": "12.30.1"
     },
     "ghcr.io/devcontainers/features/rust:1": {
-      "version": "1.98.1",
+      "version": "1.100.1",
       "profile": "default"
     },
     "ghcr.io/devcontainers/features/git:1": {},
@@ -29,7 +29,6 @@
         "biomejs.biome"
       ],
       "settings": {
-        "rust-analyzer.cargo.features": ["verge-dev"],
         "rust-analyzer.check.command": "clippy",
         "editor.formatOnSave": true,
         "editor.defaultFormatter": "biomejs.biome",

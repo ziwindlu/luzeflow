@@ -96,10 +96,10 @@ verge-rust-lint:
 	@$(MAKE) verge-clippy
 
 verge-clippy:
-	@cd "$(VERGE)" && $(CARGO) clippy --locked -p clash-verge --all-targets --features clippy -- -D warnings
+	@cd "$(VERGE)" && $(CARGO) clippy --locked -p clash-verge --all-targets --features headless -- -D warnings
 
 verge-rust-test:
-	@cd "$(VERGE)" && $(CARGO) test --locked -p clash-verge --lib --features clippy
+	@cd "$(VERGE)" && $(CARGO) test --locked -p clash-verge --lib --features headless
 
 test-managed-routing:
 	@set -eu; \
